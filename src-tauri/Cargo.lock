@@ -325,6 +325,7 @@ version = "0.2.12"
 dependencies = [
  "arboard",
  "base64",
+ "cairo-rs",
  "chrono",
  "dirs",
  "gdk-pixbuf",

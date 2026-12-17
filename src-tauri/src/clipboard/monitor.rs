@@ -33,31 +33,38 @@ fn seen() -> Arc<Mutex<SeenHashes>> {
 /// without writing to history. Used after Clear all / delete so the live
 /// clipboard is not immediately re-inserted, while a *new* copy still is.
 pub fn mark_live_clipboard_as_seen() {
-    let Ok(mut clipboard) = Clipboard::new() else {
-        return;
-    };
-    let mut text_hash = String::new();
-    let mut image_hash = String::new();
+    // Reading the clipboard on the GTK thread deadlocks: this process owns
+    // the selection and answers the read on that same thread.
+    std::thread::Builder::new()
+        .name("clipnpaste-seen".into())
+        .spawn(|| {
+            let Ok(mut clipboard) = Clipboard::new() else {
+                return;
+            };
+            let mut text_hash = String::new();
+            let mut image_hash = String::new();
 
-    if let Ok(image) = clipboard.get_image() {
-        if let Some(probe) = probe_image(image) {
-            image_hash = probe.hash;
-        }
-    }
-    if let Ok(text) = clipboard.get_text() {
-        if !text.is_empty() {
-            text_hash = hash_bytes(text.as_bytes());
-        }
-    }
+            if let Ok(image) = clipboard.get_image() {
+                if let Some(probe) = probe_image(image) {
+                    image_hash = probe.hash;
+                }
+            }
+            if let Ok(text) = clipboard.get_text() {
+                if !text.is_empty() {
+                    text_hash = hash_bytes(text.as_bytes());
+                }
+            }
 
-    if let Ok(mut guard) = seen().lock() {
-        if !text_hash.is_empty() {
-            guard.text = text_hash;
-        }
-        if !image_hash.is_empty() {
-            guard.image = image_hash;
-        }
-    }
+            if let Ok(mut guard) = seen().lock() {
+                if !text_hash.is_empty() {
+                    guard.text = text_hash;
+                }
+                if !image_hash.is_empty() {
+                    guard.image = image_hash;
+                }
+            }
+        })
+        .ok();
 }
 
 static HISTORY_HOOK: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);

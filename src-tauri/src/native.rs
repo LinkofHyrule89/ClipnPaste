@@ -105,9 +105,9 @@ window.clipnpaste button.clip-clear:hover {
 }
 window.clipnpaste button.clip-emoji {
   font-size: 22px;
-  padding: 1px;
-  min-width: 28px;
-  min-height: 28px;
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
 }
 separator.clip-rule {
   background-color: rgba(255, 255, 255, 0.12);
@@ -193,6 +193,7 @@ struct Ui {
     emoji_box: gtk::FlowBox,
     emoji: RefCell<Vec<Emoji>>,
     emoji_query: RefCell<String>,
+    panel_size: Rc<Cell<(i32, i32)>>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -272,6 +273,22 @@ pub fn run() {
     app.run();
 }
 
+const PANEL_W: i32 = 300;
+const PANEL_H: i32 = 520;
+const PANEL_MIN_W: i32 = 280;
+const PANEL_MIN_H: i32 = 320;
+const RESIZE_EDGE: f64 = 8.0;
+
+#[derive(Clone, Copy)]
+struct ResizeStart {
+    x: f64,
+    y: f64,
+    w: i32,
+    h: i32,
+    left: bool,
+    top: bool,
+}
+
 fn build(app: &gtk::Application) -> Rc<Ui> {
     if let Some(screen) = gtk::gdk::Screen::default() {
         let provider = gtk::CssProvider::new();
@@ -291,8 +308,12 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     window.set_skip_taskbar_hint(true);
     window.set_skip_pager_hint(true);
     window.set_type_hint(gtk::gdk::WindowTypeHint::Utility);
-    window.set_default_size(360, 460);
-    window.set_resizable(false);
+    window.set_default_size(PANEL_W, PANEL_H);
+    window.set_resizable(true);
+    // Locked size stays put when the visible tab or history content changes.
+    let panel_size: Rc<Cell<(i32, i32)>> = Rc::new(Cell::new((PANEL_W, PANEL_H)));
+    let settings = settings::init_settings();
+    window.set_size_request(PANEL_W, PANEL_H);
     window.style_context().add_class("clipnpaste");
     window.style_context().add_class("clip-panel");
     window.set_app_paintable(true);
@@ -324,6 +345,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     header.pack_start(&titles, true, true, 0);
     let settings_btn = icon_button("emblem-system-symbolic", "Settings");
     let drag: Rc<Cell<Option<(f64, f64, i32, i32)>>> = Rc::new(Cell::new(None));
+    let resize: Rc<Cell<Option<ResizeStart>>> = Rc::new(Cell::new(None));
     window.add_events(
         gtk::gdk::EventMask::BUTTON_PRESS_MASK
             | gtk::gdk::EventMask::BUTTON_RELEASE_MASK
@@ -334,8 +356,28 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     window.connect_button_press_event({
         let window = window.clone();
         let drag = drag.clone();
+        let resize = resize.clone();
         move |_, event| {
-            if event.button() != 1 || !pointer_in_header(&header_drag, event.position()) {
+            if event.button() != 1 {
+                return glib::Propagation::Proceed;
+            }
+            let (px, py) = event.position();
+            let (left, top) = (px <= RESIZE_EDGE, py <= RESIZE_EDGE);
+            if left || top {
+                let (w, h) = window.size();
+                let (x, y) = pointer_screen().unwrap_or((event.root().0 as i32, event.root().1 as i32));
+                resize.set(Some(ResizeStart {
+                    x: x as f64,
+                    y: y as f64,
+                    w,
+                    h,
+                    left,
+                    top,
+                }));
+                window.grab_add();
+                return glib::Propagation::Stop;
+            }
+            if !pointer_in_header(&header_drag, event.position()) {
                 return glib::Propagation::Proceed;
             }
             if layer_shell_active() {
@@ -357,8 +399,49 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     let drag_queued = Rc::new(Cell::new(false));
     window.connect_motion_notify_event({
         let drag = drag.clone();
+        let resize = resize.clone();
         let drag_queued = drag_queued.clone();
-        move |window, _event| {
+        let panel_size = panel_size.clone();
+        move |window, event| {
+            if drag.get().is_none() && resize.get().is_none() {
+                let (px, py) = event.position();
+                let cursor = match (px <= RESIZE_EDGE, py <= RESIZE_EDGE) {
+                    (true, true) => Some("nw-resize"),
+                    (true, false) => Some("w-resize"),
+                    (false, true) => Some("n-resize"),
+                    (false, false) => None,
+                };
+                set_panel_cursor(window, cursor);
+            }
+            if let Some(start) = resize.get() {
+                if !drag_queued.get() {
+                    drag_queued.set(true);
+                    let window = window.clone();
+                    let drag_queued = drag_queued.clone();
+                    let panel_size = panel_size.clone();
+                    glib::idle_add_local(move || {
+                        drag_queued.set(false);
+                        let Some((x, y)) = pointer_screen() else {
+                            return ControlFlow::Break;
+                        };
+                        let mut width = start.w;
+                        let mut height = start.h;
+                        if start.left {
+                            width = (start.w as f64 - (x as f64 - start.x)).round() as i32;
+                        }
+                        if start.top {
+                            height = (start.h as f64 - (y as f64 - start.y)).round() as i32;
+                        }
+                        let width = width.clamp(PANEL_MIN_W, 960);
+                        let height = height.clamp(PANEL_MIN_H, 1100);
+                        panel_size.set((width, height));
+                        window.set_size_request(width, height);
+                        window.resize(width, height);
+                        ControlFlow::Break
+                    });
+                }
+                return glib::Propagation::Stop;
+            }
             let Some((sx, sy, right0, bottom0)) = drag.get() else {
                 return glib::Propagation::Proceed;
             };
@@ -381,11 +464,41 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
             glib::Propagation::Stop
         }
     });
+    window.connect_size_allocate({
+        let panel_size = panel_size.clone();
+        let resize = resize.clone();
+        move |window, alloc| {
+            if resize.get().is_some() {
+                return;
+            }
+            let (width, height) = panel_size.get();
+            if (alloc.width() - width).abs() > 1 || (alloc.height() - height).abs() > 1 {
+                window.set_size_request(width, height);
+                window.resize(width, height);
+            }
+        }
+    });
     window.connect_button_release_event({
         let drag = drag.clone();
+        let resize = resize.clone();
+        let settings = settings.clone();
         move |window, event| {
-            if event.button() == 1 && drag.replace(None).is_some() {
+            if event.button() != 1 {
+                return glib::Propagation::Proceed;
+            }
+            let moved = drag.replace(None).is_some();
+            let resized = resize.replace(None).is_some();
+            if moved || resized {
                 window.grab_remove();
+                set_panel_cursor(window, None);
+            }
+            if moved {
+                let (right, bottom) = if layer_shell_active() {
+                    layer_margins(window)
+                } else {
+                    position_as_margins(window)
+                };
+                settings::remember_panel_position(&settings, right, bottom);
             }
             glib::Propagation::Proceed
         }
@@ -411,6 +524,8 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     tabs.pack_end(&clear_btn, false, false, 0);
 
     let stack = gtk::Stack::new();
+    stack.set_homogeneous(true);
+    stack.set_hexpand(true);
     stack.set_vexpand(true);
     let history = gtk::ListBox::new();
     history.set_selection_mode(gtk::SelectionMode::None);
@@ -422,6 +537,9 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     history_scroll.set_kinetic_scrolling(false);
     history_scroll.set_shadow_type(gtk::ShadowType::None);
     history_scroll.set_can_focus(false);
+    history_scroll.set_propagate_natural_width(false);
+    history_scroll.set_propagate_natural_height(false);
+    history_scroll.set_hexpand(true);
     history_scroll.add(&history);
     history_page.pack_start(&history_scroll, true, true, 0);
 
@@ -432,7 +550,16 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     emoji_search.set_margin_end(8);
     emoji_search.set_margin_top(8);
     let emoji_box = gtk::FlowBox::new();
-    emoji_box.set_max_children_per_line(8);
+    emoji_box.set_min_children_per_line(6);
+    emoji_box.set_max_children_per_line(6);
+    emoji_box.set_column_spacing(2);
+    emoji_box.set_row_spacing(2);
+    emoji_box.set_homogeneous(false);
+    // Start alignment keeps extra window space from being split between cells.
+    emoji_box.set_halign(gtk::Align::Start);
+    emoji_box.set_valign(gtk::Align::Start);
+    emoji_box.set_hexpand(false);
+    emoji_box.set_vexpand(false);
     emoji_box.set_selection_mode(gtk::SelectionMode::None);
     let emoji_scroll = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
     emoji_scroll.set_vexpand(true);
@@ -441,7 +568,12 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     emoji_scroll.set_kinetic_scrolling(false);
     emoji_scroll.set_shadow_type(gtk::ShadowType::None);
     emoji_scroll.set_can_focus(false);
-    emoji_scroll.add(&emoji_box);
+    emoji_scroll.set_propagate_natural_width(false);
+    emoji_scroll.set_propagate_natural_height(false);
+    emoji_scroll.set_hexpand(true);
+    let emoji_wrap = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    emoji_wrap.pack_start(&emoji_box, false, false, 0);
+    emoji_scroll.add(&emoji_wrap);
     emoji_page.pack_start(&emoji_search, false, false, 0);
     emoji_page.pack_start(&emoji_scroll, true, true, 0);
 
@@ -455,7 +587,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
 
     let ui = Rc::new(Ui {
         db: Arc::new(Mutex::new(Database::open().expect("history database"))),
-        settings: settings::init_settings(),
+        settings: settings.clone(),
         focus: focus_target::new_store(),
         settings_open: Rc::new(Cell::new(false)),
         window: window.clone(),
@@ -466,6 +598,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         emoji_box: emoji_box.clone(),
         emoji: RefCell::new(Vec::new()),
         emoji_query: RefCell::new(String::new()),
+        panel_size: panel_size.clone(),
     });
 
     {
@@ -511,16 +644,23 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     window.connect_focus_out_event({
         let ui = ui.clone();
         let focused = focused.clone();
+        let drag = drag.clone();
+        let resize = resize.clone();
         move |window, _| {
             let keep_open = std::env::var_os("CLIPNPASTE_KEEP_OPEN").is_some();
-            if !keep_open && focused.get() && !ui.settings_open.get() && drag.get().is_none() {
+            if !keep_open
+                && focused.get()
+                && !ui.settings_open.get()
+                && drag.get().is_none()
+                && resize.get().is_none()
+            {
                 focused.set(false);
                 window.hide();
             }
             glib::Propagation::Proceed
         }
     });
-    install_tray(app, &window);
+    install_tray(app, &window, &settings);
     window.connect_key_press_event(|window, event| {
         if event.keyval() == gtk::gdk::keys::constants::Escape {
             window.hide();
@@ -578,7 +718,7 @@ impl Ui {
         }
         self.stack.set_visible_child_name(name);
         self.reload_history();
-        place_bottom_right(&self.window);
+        place_panel(&self.window, &self.settings);
         self.window.show_all();
         self.apply_tab_visibility();
         self.window.present();
@@ -601,7 +741,12 @@ impl Ui {
             .ok()
             .and_then(|db| db.list_summaries().ok())
             .unwrap_or_default();
-        refill_history(&self.db, &self.history);
+        refill_history(
+            &self.db,
+            &self.history,
+            &self.window,
+            &self.settings_open,
+        );
         let _ = items;
     }
 
@@ -610,11 +755,25 @@ impl Ui {
             let _ = db.clear_unpinned();
         }
         monitor::mark_live_clipboard_as_seen();
-        self.reload_history();
+        let db = self.db.clone();
+        let history = self.history.clone();
+        let window = self.window.clone();
+        let settings_open = self.settings_open.clone();
+        // Rebuild after the click returns so GTK is not destroying the button
+        // that is still emitting clicked.
+        glib::idle_add_local(move || {
+            refill_history(&db, &history, &window, &settings_open);
+            ControlFlow::Break
+        });
     }
 }
 
-fn refill_history(db: &Arc<Mutex<Database>>, history: &gtk::ListBox) {
+fn refill_history(
+    db: &Arc<Mutex<Database>>,
+    history: &gtk::ListBox,
+    window: &gtk::ApplicationWindow,
+    settings_open: &Rc<Cell<bool>>,
+) {
     let items = db
         .lock()
         .ok()
@@ -624,15 +783,103 @@ fn refill_history(db: &Arc<Mutex<Database>>, history: &gtk::ListBox) {
         history.remove(&child);
     }
     for item in items {
-        history.add(&make_history_row(db.clone(), history.clone(), &item));
+        history.add(&make_history_row(
+            db.clone(),
+            history.clone(),
+            &item,
+            window.clone(),
+            settings_open.clone(),
+        ));
     }
     history.show_all();
+}
+
+fn open_text_editor(
+    db: &Arc<Mutex<Database>>,
+    history: &gtk::ListBox,
+    window: &gtk::ApplicationWindow,
+    settings_open: &Rc<Cell<bool>>,
+    id: &str,
+) {
+    let Some(content) = db.lock().ok().and_then(|guard| {
+        guard.get_item(id).ok().flatten().and_then(|item| {
+            (item.item_type == ClipItemType::Text).then_some(item.content)
+        })
+    }) else {
+        return;
+    };
+
+    settings_open.set(true);
+    let dialog = gtk::Window::new(gtk::WindowType::Toplevel);
+    dialog.set_transient_for(Some(window));
+    dialog.set_modal(true);
+    dialog.set_title("Edit clip");
+    dialog.set_default_size(420, 280);
+    dialog.style_context().add_class("clipnpaste");
+    let box_ = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    box_.set_margin_top(12);
+    box_.set_margin_bottom(12);
+    box_.set_margin_start(12);
+    box_.set_margin_end(12);
+    let scroll = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+    scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
+    scroll.set_vexpand(true);
+    let view = gtk::TextView::new();
+    view.set_wrap_mode(gtk::WrapMode::WordChar);
+    view.buffer()
+        .expect("text buffer")
+        .set_text(&content);
+    scroll.add(&view);
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let cancel = gtk::Button::with_label("Cancel");
+    let save = gtk::Button::with_label("Save");
+    actions.pack_end(&save, false, false, 0);
+    actions.pack_end(&cancel, false, false, 0);
+    box_.pack_start(&scroll, true, true, 0);
+    box_.pack_start(&actions, false, false, 0);
+    dialog.add(&box_);
+
+    let settings_open_hide = settings_open.clone();
+    dialog.connect_hide(move |_| settings_open_hide.set(false));
+    let dialog_cancel = dialog.clone();
+    cancel.connect_clicked(move |_| dialog_cancel.close());
+
+    let db = db.clone();
+    let history = history.clone();
+    let window = window.clone();
+    let settings_open = settings_open.clone();
+    let id = id.to_string();
+    let view_save = view.clone();
+    let dialog_save = dialog.clone();
+    save.connect_clicked(move |_| {
+        let buffer = view_save.buffer().expect("text buffer");
+        let text = buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), false)
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        let preview = monitor::preview_text(&text);
+        if let Ok(db) = db.lock() {
+            let _ = db.update_text_item(&id, &text, &preview);
+        }
+        dialog_save.close();
+        let db = db.clone();
+        let history = history.clone();
+        let window = window.clone();
+        let settings_open = settings_open.clone();
+        glib::idle_add_local(move || {
+            refill_history(&db, &history, &window, &settings_open);
+            ControlFlow::Break
+        });
+    });
+    dialog.show_all();
 }
 
 fn make_history_row(
     db: Arc<Mutex<Database>>,
     history: gtk::ListBox,
     item: &ClipItemSummary,
+    window: gtk::ApplicationWindow,
+    settings_open: Rc<Cell<bool>>,
 ) -> gtk::ListBoxRow {
     let row = gtk::ListBoxRow::new();
     row.set_widget_name(&format!("id-{}", item.id));
@@ -663,6 +910,10 @@ fn make_history_row(
             box_.pack_start(&label, true, true, 0);
         }
         let edit = icon_button("document-edit-symbolic", "Edit");
+        if item.item_type != ClipItemType::Text {
+            edit.set_sensitive(false);
+            edit.set_tooltip_text(Some("Only text clips can be edited"));
+        }
         let pin = emoji_button(
             if item.pinned { "📌" } else { "📍" },
             if item.pinned { "Unpin" } else { "Pin" },
@@ -673,23 +924,51 @@ fn make_history_row(
             let history = history.clone();
             let id = item.id.clone();
             let pinned = item.pinned;
+            let window = window.clone();
+            let settings_open = settings_open.clone();
             pin.connect_clicked(move |_| {
                 if let Ok(guard) = db.lock() {
                     let _ = guard.set_pinned(&id, !pinned);
                 }
-                refill_history(&db, &history);
+                let db = db.clone();
+                let history = history.clone();
+                let window = window.clone();
+                let settings_open = settings_open.clone();
+                glib::idle_add_local(move || {
+                    refill_history(&db, &history, &window, &settings_open);
+                    ControlFlow::Break
+                });
             });
         }
         {
             let db = db.clone();
             let history = history.clone();
             let id = item.id.clone();
+            let window = window.clone();
+            let settings_open = settings_open.clone();
+            edit.connect_clicked(move |_| {
+                open_text_editor(&db, &history, &window, &settings_open, &id);
+            });
+        }
+        {
+            let db = db.clone();
+            let history = history.clone();
+            let id = item.id.clone();
+            let window = window.clone();
+            let settings_open = settings_open.clone();
             delete.connect_clicked(move |_| {
                 if let Ok(guard) = db.lock() {
                     let _ = guard.delete_item(&id);
                 }
                 monitor::mark_live_clipboard_as_seen();
-                refill_history(&db, &history);
+                let db = db.clone();
+                let history = history.clone();
+                let window = window.clone();
+                let settings_open = settings_open.clone();
+                glib::idle_add_local(move || {
+                    refill_history(&db, &history, &window, &settings_open);
+                    ControlFlow::Break
+                });
             });
         }
         box_.pack_end(&pin, false, false, 0);
@@ -741,19 +1020,19 @@ impl Ui {
         style.append(Some("system"), "System");
         let current_style = settings::normalize_emoji_style(&current.emoji_style);
         style.set_active_id(Some(&current_style));
+        let reset_size = gtk::Button::with_label("Reset panel size");
+        let panel = self.window.clone();
+        let panel_size = self.panel_size.clone();
+        reset_size.connect_clicked(move |_| reset_panel_size(&panel, &panel_size));
         let shortcuts = gtk::Button::with_label("Keyboard shortcuts…");
         shortcuts.connect_clicked(|_| {
             let _ = settings::open_keyboard_shortcuts();
         });
-        let about = gtk::Label::new(Some(
-            "Native GTK build. Emoji pastes the character. The drawing editor is not in this build yet.",
-        ));
-        about.set_line_wrap(true);
         box_.pack_start(&emoji, false, false, 0);
         box_.pack_start(&style_label, false, false, 0);
         box_.pack_start(&style, false, false, 0);
+        box_.pack_start(&reset_size, false, false, 0);
         box_.pack_start(&shortcuts, false, false, 0);
-        box_.pack_start(&about, false, false, 0);
         dialog.add(&box_);
         let settings = self.settings.clone();
         let emoji_btn = emoji.clone();
@@ -775,7 +1054,11 @@ impl Ui {
             ui.fill_emoji(&query);
             glib::Propagation::Proceed
         });
+        dialog.set_keep_above(true);
+        // The clipboard panel is an overlay layer surface, which covers a normal window.
+        layer_popup(&dialog);
         dialog.show_all();
+        dialog.present();
     }
 
     fn load_emoji(&self) {
@@ -797,24 +1080,40 @@ impl Ui {
         for child in self.emoji_box.children() {
             self.emoji_box.remove(&child);
         }
-        let style = settings::get_locked(&self.settings).emoji_style;
-        let style = settings::normalize_emoji_style(&style);
+        let style = settings::normalize_emoji_style(&settings::get_locked(&self.settings).emoji_style);
+        let recent = settings::get_locked(&self.settings).recent_emoji;
+        let catalog = self.emoji.borrow().clone();
         let q = query.trim().to_lowercase();
+        let mut ordered = Vec::new();
+        if q.is_empty() {
+            for ch in &recent {
+                if let Some(emoji) = catalog.iter().find(|emoji| &emoji.ch == ch) {
+                    ordered.push(emoji.clone());
+                }
+            }
+        }
+        for emoji in &catalog {
+            if ordered.len() >= 160 {
+                break;
+            }
+            if ordered.iter().any(|shown| shown.ch == emoji.ch) {
+                continue;
+            }
+            if !q.is_empty() && !emoji_matches(emoji, &q) {
+                continue;
+            }
+            ordered.push(emoji.clone());
+        }
         let mut shown = 0;
-        for emoji in self.emoji.borrow().iter() {
+        for emoji in ordered {
             if shown >= 160 {
                 break;
             }
-            if !q.is_empty()
-                && !emoji.name.to_lowercase().contains(&q)
-                && !emoji.keywords.iter().any(|word| word.contains(&q))
-            {
-                continue;
-            }
             let button = gtk::Button::new();
             button.style_context().add_class("clip-emoji");
+            button.set_size_request(40, 44);
             button.set_tooltip_text(Some(&emoji.name));
-            if let Some(image) = emoji_image(&style, emoji) {
+            if let Some(image) = emoji_image(&self.window, &style, &emoji) {
                 button.set_image(Some(&image));
                 button.set_always_show_image(true);
             } else {
@@ -823,7 +1122,9 @@ impl Ui {
             let ch = emoji.ch.clone();
             let focus = self.focus.clone();
             let window = self.window.clone();
+            let settings = self.settings.clone();
             button.connect_clicked(move |_| {
+                settings::remember_emoji(&settings, &ch);
                 if monitor::write_text(&ch).is_ok() {
                     window.hide();
                     focus_target::paste_after_hide(&focus, PasteMode::ClipboardPaste, None);
@@ -926,12 +1227,17 @@ fn icon_button(icon_name: &str, tooltip: &str) -> gtk::Button {
     button
 }
 
-fn install_tray(app: &gtk::Application, window: &gtk::ApplicationWindow) {
+fn install_tray(
+    app: &gtk::Application,
+    window: &gtk::ApplicationWindow,
+    settings: &Arc<Mutex<AppSettings>>,
+) {
     let mut menu = gtk::Menu::new();
     let show = gtk::MenuItem::with_label("Show clipboard");
     let panel = window.clone();
+    let settings = settings.clone();
     show.connect_activate(move |_| {
-        place_bottom_right(&panel);
+        place_panel(&panel, &settings);
         panel.show_all();
         panel.present();
     });
@@ -949,9 +1255,13 @@ fn install_tray(app: &gtk::Application, window: &gtk::ApplicationWindow) {
     std::mem::forget(indicator);
 }
 
-fn place_bottom_right(window: &gtk::ApplicationWindow) {
-    window.resize(360, 460);
-    if anchor_bottom_right(window) {
+fn place_panel(window: &gtk::ApplicationWindow, settings: &Arc<Mutex<AppSettings>>) {
+    let saved = settings::get_locked(settings);
+    let (right, bottom) = match (saved.panel_margin_right, saved.panel_margin_bottom) {
+        (Some(right), Some(bottom)) => (right, bottom),
+        _ => corner_margins(),
+    };
+    if anchor_bottom_right(window, right, bottom) {
         return;
     }
     let Some(display) = gtk::gdk::Display::default() else {
@@ -961,11 +1271,58 @@ fn place_bottom_right(window: &gtk::ApplicationWindow) {
         return;
     };
     let area = gtk::gdk::prelude::MonitorExt::workarea(&monitor);
-    let width = 360;
-    let height = 460;
-    let x = area.x() + area.width() - width - 16;
-    let y = area.y() + area.height() - height - 12;
+    let (width, height) = window.size();
+    let x = area.x() + area.width() - width - right;
+    let y = area.y() + area.height() - height - bottom;
     window.move_(x, y);
+}
+
+fn reset_panel_size(window: &gtk::ApplicationWindow, locked: &Cell<(i32, i32)>) {
+    locked.set((PANEL_W, PANEL_H));
+    window.set_size_request(PANEL_W, PANEL_H);
+    window.resize(PANEL_W, PANEL_H);
+}
+
+fn position_as_margins(window: &gtk::ApplicationWindow) -> (i32, i32) {
+    let (x, y) = window.position();
+    let (width, height) = window.size();
+    let Some(display) = gtk::gdk::Display::default() else {
+        return (0, 0);
+    };
+    let Some(monitor) = display.primary_monitor().or_else(|| display.monitor(0)) else {
+        return (0, 0);
+    };
+    let area = gtk::gdk::prelude::MonitorExt::workarea(&monitor);
+    let right = area.x() + area.width() - (x + width);
+    let bottom = area.y() + area.height() - (y + height);
+    (right.max(0), bottom.max(0))
+}
+
+fn corner_margins() -> (i32, i32) {
+    let gap = 4;
+    let Some(display) = gtk::gdk::Display::default() else {
+        return (gap, gap);
+    };
+    let Some(monitor) = display.primary_monitor().or_else(|| display.monitor(0)) else {
+        return (gap, gap);
+    };
+    let geo = gtk::gdk::prelude::MonitorExt::geometry(&monitor);
+    let work = gtk::gdk::prelude::MonitorExt::workarea(&monitor);
+    let right = (geo.x() + geo.width() - (work.x() + work.width())).max(0);
+    let bottom = (geo.y() + geo.height() - (work.y() + work.height())).max(0);
+    (right + gap, bottom + gap)
+}
+
+fn set_panel_cursor(window: &gtk::ApplicationWindow, name: Option<&str>) {
+    let Some(gdk_win) = window.window() else {
+        return;
+    };
+    let cursor = name.and_then(|name| gtk::gdk::Cursor::from_name(&gdk_win.display(), name));
+    gdk_win.set_cursor(cursor.as_ref());
+}
+
+fn emoji_matches(emoji: &Emoji, query: &str) -> bool {
+    emoji.name.to_lowercase().contains(query) || emoji.keywords.iter().any(|word| word.contains(query))
 }
 
 const EDGE_RIGHT: i32 = 1;
@@ -1017,11 +1374,31 @@ fn layer_api() -> Option<&'static LayerApi> {
     .as_ref()
 }
 
+fn layer_popup(window: &gtk::Window) {
+    let Some(api) = layer_api() else {
+        return;
+    };
+    let raw = window.to_glib_none().0;
+    unsafe {
+        if (api.is_supported)() == 0 {
+            return;
+        }
+        (api.init)(raw);
+        (api.set_layer)(raw, 3);
+        (api.set_anchor)(raw, 0, 0);
+        (api.set_anchor)(raw, 1, 0);
+        (api.set_anchor)(raw, 2, 0);
+        (api.set_anchor)(raw, 3, 0);
+        (api.set_zone)(raw, 0);
+        (api.set_keyboard)(raw, 2);
+    }
+}
+
 fn layer_shell_active() -> bool {
     layer_api().is_some_and(|api| api.ready.load(Ordering::SeqCst))
 }
 
-fn anchor_bottom_right(window: &gtk::ApplicationWindow) -> bool {
+fn anchor_bottom_right(window: &gtk::ApplicationWindow, right: i32, bottom: i32) -> bool {
     let Some(api) = layer_api() else {
         return false;
     };
@@ -1040,8 +1417,8 @@ fn anchor_bottom_right(window: &gtk::ApplicationWindow) -> bool {
             (api.set_zone)(raw, 0);
             (api.set_keyboard)(raw, 2);
         }
-        (api.set_margin)(raw, EDGE_RIGHT, 16);
-        (api.set_margin)(raw, EDGE_BOTTOM, 12);
+        (api.set_margin)(raw, EDGE_RIGHT, right);
+        (api.set_margin)(raw, EDGE_BOTTOM, bottom);
     }
     true
 }
@@ -1111,7 +1488,7 @@ fn history_row(item: &ClipItemSummary) -> gtk::ListBoxRow {
     row
 }
 
-fn emoji_image(style: &str, emoji: &Emoji) -> Option<gtk::Image> {
+fn emoji_image(widget: &impl gtk::prelude::WidgetExt, style: &str, emoji: &Emoji) -> Option<gtk::Image> {
     if style == "system" || emoji.id.is_empty() {
         return None;
     }
@@ -1120,6 +1497,11 @@ fn emoji_image(style: &str, emoji: &Emoji) -> Option<gtk::Image> {
     } else {
         ["google", "fluent"]
     };
+    let scale = widget_scale(widget);
+    // Logical size stays in the old grid. Rasterize at device pixels so HiDPI
+    // does not upscale a 28px bitmap.
+    let logical = 32;
+    let px = logical * scale;
     for candidate in order {
         let allowed = match candidate {
             "google" => emoji.packs.google != Some(false),
@@ -1132,10 +1514,30 @@ fn emoji_image(style: &str, emoji: &Emoji) -> Option<gtk::Image> {
         let Some(path) = emoji_art_path(candidate, &emoji.id) else {
             continue;
         };
-        let pixbuf = gdk_pixbuf::Pixbuf::from_file_at_scale(&path, 28, 28, true).ok()?;
-        return Some(gtk::Image::from_pixbuf(Some(&pixbuf)));
+        let pixbuf = gdk_pixbuf::Pixbuf::from_file_at_scale(&path, px, px, true).ok()?;
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, px, px).ok()?;
+        surface.set_device_scale(scale as f64, scale as f64);
+        let ctx = cairo::Context::new(&surface).ok()?;
+        ctx.scale(1.0 / scale as f64, 1.0 / scale as f64);
+        gtk::gdk::prelude::GdkContextExt::set_source_pixbuf(&ctx, &pixbuf, 0.0, 0.0);
+        ctx.paint().ok()?;
+        let image = gtk::Image::from_surface(Some(&surface));
+        image.set_size_request(logical, logical);
+        return Some(image);
     }
     None
+}
+
+fn widget_scale(widget: &impl gtk::prelude::WidgetExt) -> i32 {
+    let scale = widget.scale_factor();
+    if scale > 1 {
+        return scale;
+    }
+    gtk::gdk::Display::default()
+        .and_then(|display| display.primary_monitor().or_else(|| display.monitor(0)))
+        .map(|monitor| gtk::gdk::prelude::MonitorExt::scale_factor(&monitor))
+        .unwrap_or(1)
+        .max(1)
 }
 
 fn emoji_art_path(style: &str, id: &str) -> Option<PathBuf> {

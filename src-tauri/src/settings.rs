@@ -13,6 +13,14 @@ pub struct AppSettings {
     /// Offline emoji art: "google", "fluent", or "system".
     #[serde(default = "default_emoji_style")]
     pub emoji_style: String,
+    /// Most recently used emoji, newest first. At most six.
+    #[serde(default)]
+    pub recent_emoji: Vec<String>,
+    /// Distance from the right and bottom screen edges. Empty until the panel is dragged.
+    #[serde(default)]
+    pub panel_margin_right: Option<i32>,
+    #[serde(default)]
+    pub panel_margin_bottom: Option<i32>,
 }
 
 fn default_true() -> bool {
@@ -35,8 +43,30 @@ impl Default for AppSettings {
         Self {
             emoji_tab_enabled: true,
             emoji_style: default_emoji_style(),
+            recent_emoji: Vec::new(),
+            panel_margin_right: None,
+            panel_margin_bottom: None,
         }
     }
+}
+
+pub fn remember_panel_position(settings: &Arc<Mutex<AppSettings>>, right: i32, bottom: i32) {
+    let Ok(mut guard) = settings.lock() else {
+        return;
+    };
+    guard.panel_margin_right = Some(right.max(0));
+    guard.panel_margin_bottom = Some(bottom.max(0));
+    let _ = save(&guard);
+}
+
+pub fn remember_emoji(settings: &Arc<Mutex<AppSettings>>, ch: &str) {
+    let Ok(mut guard) = settings.lock() else {
+        return;
+    };
+    guard.recent_emoji.retain(|item| item != ch);
+    guard.recent_emoji.insert(0, ch.to_string());
+    guard.recent_emoji.truncate(6);
+    let _ = save(&guard);
 }
 
 pub fn settings_path() -> PathBuf {
@@ -183,11 +213,17 @@ mod tests {
         let original = AppSettings {
             emoji_tab_enabled: false,
             emoji_style: "fluent".to_string(),
+            recent_emoji: vec!["😀".to_string()],
+            panel_margin_right: Some(40),
+            panel_margin_bottom: Some(80),
         };
         save_to(&path, &original).unwrap();
         let loaded = load_from(&path);
         assert!(!loaded.emoji_tab_enabled);
         assert_eq!(loaded.emoji_style, "fluent");
+        assert_eq!(loaded.recent_emoji, vec!["😀".to_string()]);
+        assert_eq!(loaded.panel_margin_right, Some(40));
+        assert_eq!(loaded.panel_margin_bottom, Some(80));
     }
 
     #[test]
