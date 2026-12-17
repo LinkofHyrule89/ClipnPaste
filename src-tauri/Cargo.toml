@@ -54,6 +54,8 @@ assets = [
     ["target/release/clipnpaste", "usr/bin/", "755"],
     ["../assets/clipnpaste.desktop", "usr/share/applications/", "644"],
     ["../assets/emoji-index.json", "usr/share/clipnpaste/emoji-index.json", "644"],
+    ["../assets/emoji/google", "usr/share/clipnpaste/emoji/google/", "644"],
+    ["../assets/emoji/fluent", "usr/share/clipnpaste/emoji/fluent/", "644"],
     ["icons/hicolor/16x16/apps/clipnpaste.png", "usr/share/icons/hicolor/16x16/apps/clipnpaste.png", "644"],
     ["icons/hicolor/22x22/apps/clipnpaste.png", "usr/share/icons/hicolor/22x22/apps/clipnpaste.png", "644"],
     ["icons/hicolor/24x24/apps/clipnpaste.png", "usr/share/icons/hicolor/24x24/apps/clipnpaste.png", "644"],

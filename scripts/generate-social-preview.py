@@ -77,7 +77,7 @@ def main() -> None:
     draw.text((text_x, 52), "ClipnPaste", font=title_font, fill=TEXT)
     draw.text(
         (text_x, 118),
-        "Windows 11-style clipboard history & snipping for Linux",
+        "Native clipboard history for Linux, on Wayland and X11",
         font=sub_font,
         fill=MUTED,
     )

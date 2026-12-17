@@ -103,6 +103,12 @@ window.clipnpaste button.clip-clear:hover {
 .clip-text {
   font-size: 14px;
 }
+window.clipnpaste button.clip-emoji {
+  font-size: 22px;
+  padding: 1px;
+  min-width: 28px;
+  min-height: 28px;
+}
 separator.clip-rule {
   background-color: rgba(255, 255, 255, 0.12);
   min-height: 1px;
@@ -128,6 +134,50 @@ list row.pinned:hover {
   background-color: #0e5874;
   border-color: rgba(125, 211, 252, 0.7);
 }
+window.clipnpaste scrolledwindow,
+window.clipnpaste scrolledwindow:focus,
+window.clipnpaste viewport,
+window.clipnpaste viewport:focus,
+window.clipnpaste flowbox,
+window.clipnpaste flowbox:focus {
+  outline: none;
+  outline-width: 0;
+  outline-offset: 0;
+  border: none;
+  border-style: none;
+  box-shadow: none;
+  background-image: none;
+}
+window.clipnpaste undershoot,
+window.clipnpaste overshoot,
+window.clipnpaste scrolledwindow undershoot,
+window.clipnpaste scrolledwindow overshoot {
+  background: none;
+  background-image: none;
+  border: none;
+  border-style: none;
+  box-shadow: none;
+  min-height: 0;
+  min-width: 0;
+}
+window.clipnpaste scrollbar {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  min-width: 8px;
+  min-height: 8px;
+}
+window.clipnpaste scrollbar trough {
+  background: transparent;
+  border: none;
+}
+window.clipnpaste scrollbar slider {
+  background: rgba(255, 255, 255, 0.28);
+  border: none;
+  border-radius: 4px;
+  min-width: 6px;
+  min-height: 24px;
+}
 "#;
 
 struct Ui {
@@ -142,6 +192,7 @@ struct Ui {
     emoji_tab: gtk::Button,
     emoji_box: gtk::FlowBox,
     emoji: RefCell<Vec<Emoji>>,
+    emoji_query: RefCell<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -149,7 +200,18 @@ struct Emoji {
     #[serde(rename = "char")]
     ch: String,
     name: String,
+    #[serde(default)]
     keywords: Vec<String>,
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    packs: EmojiPacks,
+}
+
+#[derive(Clone, Default, Deserialize)]
+struct EmojiPacks {
+    google: Option<bool>,
+    fluent: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -356,6 +418,10 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     let history_scroll = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
     history_scroll.set_vexpand(true);
     history_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    history_scroll.set_overlay_scrolling(false);
+    history_scroll.set_kinetic_scrolling(false);
+    history_scroll.set_shadow_type(gtk::ShadowType::None);
+    history_scroll.set_can_focus(false);
     history_scroll.add(&history);
     history_page.pack_start(&history_scroll, true, true, 0);
 
@@ -370,6 +436,11 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     emoji_box.set_selection_mode(gtk::SelectionMode::None);
     let emoji_scroll = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
     emoji_scroll.set_vexpand(true);
+    emoji_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    emoji_scroll.set_overlay_scrolling(false);
+    emoji_scroll.set_kinetic_scrolling(false);
+    emoji_scroll.set_shadow_type(gtk::ShadowType::None);
+    emoji_scroll.set_can_focus(false);
     emoji_scroll.add(&emoji_box);
     emoji_page.pack_start(&emoji_search, false, false, 0);
     emoji_page.pack_start(&emoji_scroll, true, true, 0);
@@ -394,6 +465,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         emoji_tab: emoji_btn.clone(),
         emoji_box: emoji_box.clone(),
         emoji: RefCell::new(Vec::new()),
+        emoji_query: RefCell::new(String::new()),
     });
 
     {
@@ -406,7 +478,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     }
     {
         let ui = ui.clone();
-        settings_btn.connect_clicked(move |_| ui.open_settings());
+        settings_btn.connect_clicked(move |_| Ui::open_settings(&ui));
     }
     {
         let window = window.clone();
@@ -440,7 +512,8 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         let ui = ui.clone();
         let focused = focused.clone();
         move |window, _| {
-            if focused.get() && !ui.settings_open.get() && drag.get().is_none() {
+            let keep_open = std::env::var_os("CLIPNPASTE_KEEP_OPEN").is_some();
+            if !keep_open && focused.get() && !ui.settings_open.get() && drag.get().is_none() {
                 focused.set(false);
                 window.hide();
             }
@@ -473,7 +546,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
 }
 
 impl Ui {
-    fn handle(&self, cmd: IpcCommand) {
+    fn handle(self: &Rc<Self>, cmd: IpcCommand) {
         focus_target::load_into_store(&self.focus);
         match cmd {
             IpcCommand::Clipboard => self.show_tab("history"),
@@ -643,14 +716,14 @@ impl Ui {
         focus_target::paste_after_hide(&self.focus, PasteMode::ClipboardPaste, None);
     }
 
-    fn open_settings(&self) {
+    fn open_settings(self: &Rc<Self>) {
         let dialog = gtk::Window::new(gtk::WindowType::Toplevel);
         dialog.set_transient_for(Some(&self.window));
         dialog.set_modal(true);
         dialog.set_skip_taskbar_hint(true);
         self.settings_open.set(true);
         dialog.set_title("ClipnPaste settings");
-        dialog.set_default_size(360, 280);
+        dialog.set_default_size(360, 360);
         dialog.style_context().add_class("clipnpaste");
         let box_ = gtk::Box::new(gtk::Orientation::Vertical, 8);
         box_.set_margin_top(12);
@@ -660,6 +733,14 @@ impl Ui {
         let current = settings::get_locked(&self.settings);
         let emoji = gtk::CheckButton::with_label("Show emoji tab");
         emoji.set_active(current.emoji_tab_enabled);
+        let style_label = gtk::Label::new(Some("Emoji style"));
+        style_label.set_xalign(0.0);
+        let style = gtk::ComboBoxText::new();
+        style.append(Some("google"), "Google");
+        style.append(Some("fluent"), "Fluent");
+        style.append(Some("system"), "System");
+        let current_style = settings::normalize_emoji_style(&current.emoji_style);
+        style.set_active_id(Some(&current_style));
         let shortcuts = gtk::Button::with_label("Keyboard shortcuts…");
         shortcuts.connect_clicked(|_| {
             let _ = settings::open_keyboard_shortcuts();
@@ -669,20 +750,29 @@ impl Ui {
         ));
         about.set_line_wrap(true);
         box_.pack_start(&emoji, false, false, 0);
+        box_.pack_start(&style_label, false, false, 0);
+        box_.pack_start(&style, false, false, 0);
         box_.pack_start(&shortcuts, false, false, 0);
         box_.pack_start(&about, false, false, 0);
         dialog.add(&box_);
         let settings = self.settings.clone();
         let emoji_btn = emoji.clone();
+        let style_box = style.clone();
         let settings_open = self.settings_open.clone();
         let emoji_tab = self.emoji_tab.clone();
+        let ui = Rc::clone(self);
         dialog.connect_hide(move |_| settings_open.set(false));
         dialog.connect_delete_event(move |_, _| {
             if let Ok(mut guard) = settings.lock() {
                 guard.emoji_tab_enabled = emoji_btn.is_active();
+                guard.emoji_style = settings::normalize_emoji_style(
+                    &style_box.active_id().unwrap_or_else(|| "google".into()),
+                );
                 let _ = settings::save(&guard);
                 emoji_tab.set_visible(guard.emoji_tab_enabled);
             }
+            let query = ui.emoji_query.borrow().clone();
+            ui.fill_emoji(&query);
             glib::Propagation::Proceed
         });
         dialog.show_all();
@@ -703,9 +793,12 @@ impl Ui {
     }
 
     fn fill_emoji(&self, query: &str) {
+        self.emoji_query.replace(query.to_string());
         for child in self.emoji_box.children() {
             self.emoji_box.remove(&child);
         }
+        let style = settings::get_locked(&self.settings).emoji_style;
+        let style = settings::normalize_emoji_style(&style);
         let q = query.trim().to_lowercase();
         let mut shown = 0;
         for emoji in self.emoji.borrow().iter() {
@@ -718,8 +811,15 @@ impl Ui {
             {
                 continue;
             }
-            let button = gtk::Button::with_label(&emoji.ch);
+            let button = gtk::Button::new();
+            button.style_context().add_class("clip-emoji");
             button.set_tooltip_text(Some(&emoji.name));
+            if let Some(image) = emoji_image(&style, emoji) {
+                button.set_image(Some(&image));
+                button.set_always_show_image(true);
+            } else {
+                button.set_label(&emoji.ch);
+            }
             let ch = emoji.ch.clone();
             let focus = self.focus.clone();
             let window = self.window.clone();
@@ -1009,6 +1109,45 @@ fn history_row(item: &ClipItemSummary) -> gtk::ListBoxRow {
     label.style_context().add_class("clip-row");
     row.add(&label);
     row
+}
+
+fn emoji_image(style: &str, emoji: &Emoji) -> Option<gtk::Image> {
+    if style == "system" || emoji.id.is_empty() {
+        return None;
+    }
+    let order = if style == "fluent" {
+        ["fluent", "google"]
+    } else {
+        ["google", "fluent"]
+    };
+    for candidate in order {
+        let allowed = match candidate {
+            "google" => emoji.packs.google != Some(false),
+            "fluent" => emoji.packs.fluent != Some(false),
+            _ => false,
+        };
+        if !allowed {
+            continue;
+        }
+        let Some(path) = emoji_art_path(candidate, &emoji.id) else {
+            continue;
+        };
+        let pixbuf = gdk_pixbuf::Pixbuf::from_file_at_scale(&path, 28, 28, true).ok()?;
+        return Some(gtk::Image::from_pixbuf(Some(&pixbuf)));
+    }
+    None
+}
+
+fn emoji_art_path(style: &str, id: &str) -> Option<PathBuf> {
+    let name = format!("{id}.svg");
+    let roots = [
+        PathBuf::from("/usr/share/clipnpaste/emoji"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/emoji"),
+    ];
+    roots.into_iter().find_map(|root| {
+        let path = root.join(style).join(&name);
+        path.is_file().then_some(path)
+    })
 }
 
 fn emoji_index_path() -> Option<PathBuf> {

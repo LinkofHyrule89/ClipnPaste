@@ -10,16 +10,31 @@ use serde::{Deserialize, Serialize};
 pub struct AppSettings {
     #[serde(default = "default_true")]
     pub emoji_tab_enabled: bool,
+    /// Offline emoji art: "google", "fluent", or "system".
+    #[serde(default = "default_emoji_style")]
+    pub emoji_style: String,
 }
 
 fn default_true() -> bool {
     true
 }
 
+fn default_emoji_style() -> String {
+    "google".to_string()
+}
+
+pub fn normalize_emoji_style(style: &str) -> String {
+    match style {
+        "fluent" | "system" => style.to_string(),
+        _ => "google".to_string(),
+    }
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             emoji_tab_enabled: true,
+            emoji_style: default_emoji_style(),
         }
     }
 }
@@ -167,10 +182,12 @@ mod tests {
         let path = settings_path_in(dir.path().to_path_buf());
         let original = AppSettings {
             emoji_tab_enabled: false,
+            emoji_style: "fluent".to_string(),
         };
         save_to(&path, &original).unwrap();
         let loaded = load_from(&path);
         assert!(!loaded.emoji_tab_enabled);
+        assert_eq!(loaded.emoji_style, "fluent");
     }
 
     #[test]
@@ -178,12 +195,14 @@ mod tests {
         let partial = r#"{"emojiTabEnabled":false}"#;
         let settings: AppSettings = serde_json::from_str(partial).unwrap();
         assert!(!settings.emoji_tab_enabled);
+        assert_eq!(settings.emoji_style, "google");
     }
 
     #[test]
-    fn ignores_removed_webview_fields() {
+    fn keeps_emoji_style_and_ignores_gif() {
         let partial = r#"{"emojiTabEnabled":true,"gifTabEnabled":false,"emojiStyle":"fluent"}"#;
         let settings: AppSettings = serde_json::from_str(partial).unwrap();
         assert!(settings.emoji_tab_enabled);
+        assert_eq!(settings.emoji_style, "fluent");
     }
 }

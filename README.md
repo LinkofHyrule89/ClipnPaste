@@ -14,7 +14,7 @@ The panel is drawn with GTK 3. There is no webview. The previous webview app is 
 - **Pin**, delete, and clear unpinned items
 - **Image thumbnails** in history; the full image is what gets pasted
 - **Emoji picker** (`Super+;`) — offline search; choosing one pastes that character
-- **Settings** — show or hide the Emoji tab; open system keyboard shortcuts
+- **Settings** — show or hide the Emoji tab, pick Google, Fluent, or System emoji art, and open keyboard shortcuts
 - **Screenshots** (`Super+Shift+S`) — opens Mint’s screenshot tool. Copies made with Ctrl+Print show up in history
 - Tray icon, no taskbar button, and the panel hides when you click away
 - Local-only data (no network required at runtime)
