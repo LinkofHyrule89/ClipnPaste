@@ -190,6 +190,7 @@ struct Ui {
     history: gtk::ListBox,
     history_tab: gtk::Button,
     emoji_tab: gtk::Button,
+    settings_btn: gtk::Button,
     emoji_box: gtk::FlowBox,
     emoji: RefCell<Vec<Emoji>>,
     emoji_query: RefCell<String>,
@@ -577,8 +578,39 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     emoji_page.pack_start(&emoji_search, false, false, 0);
     emoji_page.pack_start(&emoji_scroll, true, true, 0);
 
+    let settings_page = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    settings_page.set_margin_top(12);
+    settings_page.set_margin_bottom(12);
+    settings_page.set_margin_start(12);
+    settings_page.set_margin_end(12);
+    let current = settings::get_locked(&settings);
+    let emoji_toggle = gtk::CheckButton::with_label("Show emoji tab");
+    emoji_toggle.set_active(current.emoji_tab_enabled);
+    let style_label = gtk::Label::new(Some("Emoji style"));
+    style_label.set_xalign(0.0);
+    let style_box = gtk::ComboBoxText::new();
+    style_box.append(Some("google"), "Google");
+    style_box.append(Some("fluent"), "Fluent");
+    style_box.append(Some("system"), "System");
+    style_box.set_active_id(Some(&settings::normalize_emoji_style(&current.emoji_style)));
+    let reset_size = gtk::Button::with_label("Reset panel size");
+    let panel = window.clone();
+    let panel_size_btn = panel_size.clone();
+    reset_size.connect_clicked(move |_| reset_panel_size(&panel, &panel_size_btn));
+    let shortcuts = gtk::Button::with_label("Keyboard shortcuts…");
+    shortcuts.connect_clicked(|_| {
+        let _ = settings::open_keyboard_shortcuts();
+    });
+    settings_page.pack_start(&emoji_toggle, false, false, 0);
+    settings_page.pack_start(&style_label, false, false, 0);
+    settings_page.pack_start(&style_box, false, false, 0);
+    settings_page.pack_start(&reset_size, false, false, 0);
+    settings_page.pack_start(&shortcuts, false, false, 0);
+    settings_page.set_valign(gtk::Align::Start);
+
     stack.add_named(&history_page, "history");
     stack.add_named(&emoji_page, "emoji");
+    stack.add_named(&settings_page, "settings");
     root.pack_start(&header, false, false, 0);
     root.pack_start(&rule(), false, false, 0);
     root.pack_start(&tabs, false, false, 0);
@@ -595,6 +627,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         history: history.clone(),
         history_tab: history_btn.clone(),
         emoji_tab: emoji_btn.clone(),
+        settings_btn: settings_btn.clone(),
         emoji_box: emoji_box.clone(),
         emoji: RefCell::new(Vec::new()),
         emoji_query: RefCell::new(String::new()),
@@ -611,7 +644,38 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     }
     {
         let ui = ui.clone();
-        settings_btn.connect_clicked(move |_| Ui::open_settings(&ui));
+        settings_btn.connect_clicked(move |_| {
+            if ui.stack.visible_child_name().as_deref() == Some("settings") {
+                ui.show_tab("history");
+            } else {
+                ui.show_tab("settings");
+            }
+        });
+    }
+    {
+        let settings = settings.clone();
+        let emoji_tab = emoji_btn.clone();
+        emoji_toggle.connect_toggled(move |button| {
+            if let Ok(mut guard) = settings.lock() {
+                guard.emoji_tab_enabled = button.is_active();
+                let _ = settings::save(&guard);
+                emoji_tab.set_visible(guard.emoji_tab_enabled);
+            }
+        });
+    }
+    {
+        let ui = ui.clone();
+        let settings = settings.clone();
+        style_box.connect_changed(move |combo| {
+            if let Ok(mut guard) = settings.lock() {
+                guard.emoji_style = settings::normalize_emoji_style(
+                    &combo.active_id().unwrap_or_else(|| "google".into()),
+                );
+                let _ = settings::save(&guard);
+            }
+            let query = ui.emoji_query.borrow().clone();
+            ui.fill_emoji(&query);
+        });
     }
     {
         let window = window.clone();
@@ -648,9 +712,11 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         let resize = resize.clone();
         move |window, _| {
             let keep_open = std::env::var_os("CLIPNPASTE_KEEP_OPEN").is_some();
+            let on_settings = ui.stack.visible_child_name().as_deref() == Some("settings");
             if !keep_open
                 && focused.get()
                 && !ui.settings_open.get()
+                && !on_settings
                 && drag.get().is_none()
                 && resize.get().is_none()
             {
@@ -661,12 +727,19 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         }
     });
     install_tray(app, &window, &settings);
-    window.connect_key_press_event(|window, event| {
-        if event.keyval() == gtk::gdk::keys::constants::Escape {
-            window.hide();
-            return glib::Propagation::Stop;
+    window.connect_key_press_event({
+        let ui = ui.clone();
+        move |window, event| {
+            if event.keyval() == gtk::gdk::keys::constants::Escape {
+                if ui.stack.visible_child_name().as_deref() == Some("settings") {
+                    ui.show_tab("history");
+                } else {
+                    window.hide();
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
         }
-        glib::Propagation::Proceed
     });
 
     glib::idle_add_local({
@@ -695,7 +768,7 @@ impl Ui {
                     self.show_tab("emoji");
                 }
             }
-            IpcCommand::Settings => self.open_settings(),
+            IpcCommand::Settings => self.show_tab("settings"),
             IpcCommand::Snip => {
                 let _ = std::process::Command::new("cinnamon-screenshot").spawn();
             }
@@ -716,8 +789,17 @@ impl Ui {
                 tab.style_context().remove_class("current");
             }
         }
+        if name == "settings" {
+            self.settings_btn.style_context().add_class("current");
+            self.settings_open.set(true);
+        } else {
+            self.settings_btn.style_context().remove_class("current");
+            self.settings_open.set(false);
+        }
         self.stack.set_visible_child_name(name);
-        self.reload_history();
+        if name != "settings" {
+            self.reload_history();
+        }
         place_panel(&self.window, &self.settings);
         self.window.show_all();
         self.apply_tab_visibility();
@@ -993,72 +1075,6 @@ impl Ui {
         }
         self.window.hide();
         focus_target::paste_after_hide(&self.focus, PasteMode::ClipboardPaste, None);
-    }
-
-    fn open_settings(self: &Rc<Self>) {
-        let dialog = gtk::Window::new(gtk::WindowType::Toplevel);
-        dialog.set_transient_for(Some(&self.window));
-        dialog.set_modal(true);
-        dialog.set_skip_taskbar_hint(true);
-        self.settings_open.set(true);
-        dialog.set_title("ClipnPaste settings");
-        dialog.set_default_size(360, 360);
-        dialog.style_context().add_class("clipnpaste");
-        let box_ = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        box_.set_margin_top(12);
-        box_.set_margin_bottom(12);
-        box_.set_margin_start(12);
-        box_.set_margin_end(12);
-        let current = settings::get_locked(&self.settings);
-        let emoji = gtk::CheckButton::with_label("Show emoji tab");
-        emoji.set_active(current.emoji_tab_enabled);
-        let style_label = gtk::Label::new(Some("Emoji style"));
-        style_label.set_xalign(0.0);
-        let style = gtk::ComboBoxText::new();
-        style.append(Some("google"), "Google");
-        style.append(Some("fluent"), "Fluent");
-        style.append(Some("system"), "System");
-        let current_style = settings::normalize_emoji_style(&current.emoji_style);
-        style.set_active_id(Some(&current_style));
-        let reset_size = gtk::Button::with_label("Reset panel size");
-        let panel = self.window.clone();
-        let panel_size = self.panel_size.clone();
-        reset_size.connect_clicked(move |_| reset_panel_size(&panel, &panel_size));
-        let shortcuts = gtk::Button::with_label("Keyboard shortcuts…");
-        shortcuts.connect_clicked(|_| {
-            let _ = settings::open_keyboard_shortcuts();
-        });
-        box_.pack_start(&emoji, false, false, 0);
-        box_.pack_start(&style_label, false, false, 0);
-        box_.pack_start(&style, false, false, 0);
-        box_.pack_start(&reset_size, false, false, 0);
-        box_.pack_start(&shortcuts, false, false, 0);
-        dialog.add(&box_);
-        let settings = self.settings.clone();
-        let emoji_btn = emoji.clone();
-        let style_box = style.clone();
-        let settings_open = self.settings_open.clone();
-        let emoji_tab = self.emoji_tab.clone();
-        let ui = Rc::clone(self);
-        dialog.connect_hide(move |_| settings_open.set(false));
-        dialog.connect_delete_event(move |_, _| {
-            if let Ok(mut guard) = settings.lock() {
-                guard.emoji_tab_enabled = emoji_btn.is_active();
-                guard.emoji_style = settings::normalize_emoji_style(
-                    &style_box.active_id().unwrap_or_else(|| "google".into()),
-                );
-                let _ = settings::save(&guard);
-                emoji_tab.set_visible(guard.emoji_tab_enabled);
-            }
-            let query = ui.emoji_query.borrow().clone();
-            ui.fill_emoji(&query);
-            glib::Propagation::Proceed
-        });
-        dialog.set_keep_above(true);
-        // The clipboard panel is an overlay layer surface, which covers a normal window.
-        layer_popup(&dialog);
-        dialog.show_all();
-        dialog.present();
     }
 
     fn load_emoji(&self) {
@@ -1372,26 +1388,6 @@ fn layer_api() -> Option<&'static LayerApi> {
         }
     })
     .as_ref()
-}
-
-fn layer_popup(window: &gtk::Window) {
-    let Some(api) = layer_api() else {
-        return;
-    };
-    let raw = window.to_glib_none().0;
-    unsafe {
-        if (api.is_supported)() == 0 {
-            return;
-        }
-        (api.init)(raw);
-        (api.set_layer)(raw, 3);
-        (api.set_anchor)(raw, 0, 0);
-        (api.set_anchor)(raw, 1, 0);
-        (api.set_anchor)(raw, 2, 0);
-        (api.set_anchor)(raw, 3, 0);
-        (api.set_zone)(raw, 0);
-        (api.set_keyboard)(raw, 2);
-    }
 }
 
 fn layer_shell_active() -> bool {
