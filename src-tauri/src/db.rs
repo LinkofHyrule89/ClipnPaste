@@ -156,7 +156,7 @@ impl Database {
         self.conn.execute(
             "DELETE FROM items WHERE id IN (
                 SELECT id FROM items WHERE pinned = 0
-                ORDER BY created_at DESC
+                ORDER BY created_at DESC, rowid DESC
                 LIMIT -1 OFFSET ?1
             )",
             params![MAX_HISTORY as i64],
@@ -168,7 +168,7 @@ impl Database {
         let mut stmt = self.conn.prepare(
             "SELECT id, item_type, preview, pinned, created_at
              FROM items
-             ORDER BY pinned DESC, created_at DESC",
+             ORDER BY pinned DESC, created_at DESC, rowid DESC",
         )?;
         let rows = stmt.query_map([], |row| {
             let item_type: String = row.get(1)?;
