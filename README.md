@@ -1,19 +1,22 @@
 # ClipnPaste
 
-**Windows 11-style clipboard history and snipping tool** for Linux Mint and other Debian-based desktops (X11 / Cinnamon).
+**Windows 11-style clipboard history** for Linux Mint Cinnamon, as a native GTK app. It runs on Wayland and on X11.
 
-**Current version: [0.2.11](https://github.com/LinkofHyrule89/ClipnPaste/releases/tag/v0.2.11)** · [Changelog](CHANGELOG.md)
+**Current version: 0.2.12** · [Changelog](CHANGELOG.md)
+
+The panel is drawn with GTK 3. There is no webview. The previous webview app is on the [`webview`](https://github.com/LinkofHyrule89/ClipnPaste/tree/webview) branch.
 
 ## Features
 
-- **Live clipboard history** — text and images appear in the Super+V list as you copy (including image-first capture when both formats exist)
-- **Windows 11-style paste** — click a history item to paste into the previous app; that item becomes the system clipboard so **Ctrl+V** pastes it again
-- **Edit text clips** — ✎ next to delete/pin; save updates the list and preview
+- **Live clipboard history** — text and images appear in the Super+V list as you copy
+- **Paste into the app you were using** — click a history item or an emoji. ClipnPaste puts it on the clipboard and sends Ctrl+V
+- **Wayland and X11** — on Wayland, Ctrl+V is sent with `ydotool`. On X11 it is sent with `xdotool`
 - **Pin**, delete, and clear unpinned items
-- **Image thumbnails** in history; full image used for paste
-- **Emoji picker** (`Super+;`) — offline search and categories; **Google Noto**, **Microsoft Fluent**, or **system** art (choose in Settings)
-- **Settings** — show/hide Emoji and GIF tabs; open system keyboard shortcuts
-- **Snipping tool** (`Super+Shift+S`) — fullscreen, window, or region; toast + annotation editor
+- **Image thumbnails** in history; the full image is what gets pasted
+- **Emoji picker** (`Super+;`) — offline search; choosing one pastes that character
+- **Settings** — show or hide the Emoji and GIF tabs; open system keyboard shortcuts
+- **Screenshots** (`Super+Shift+S`) — opens Mint’s screenshot tool. Copies made with Ctrl+Print show up in history
+- Tray icon, no taskbar button, and the panel hides when you click away
 - Local-only data (no network required at runtime)
 
 ## Screenshots
@@ -31,10 +34,12 @@
 |----------|--------|
 | `Super+V` | Open clipboard history |
 | `Super+;` | Open emoji picker |
-| `Super+Shift+S` | Open snipping toolbar |
-| `Ctrl+V` | Normal OS paste (not handled by ClipnPaste) |
+| `Super+Shift+S` | Open Mint’s screenshot tool |
+| `Ctrl+V` | Normal paste. ClipnPaste also sends this when you click an item |
 
-**How paste works:** copying in any app fills history; **Ctrl+V** always uses the system clipboard. Choosing an item in Super+V writes it to the clipboard, moves it to the top of history, and pastes into the app you were using.
+**How paste works:** copying in any app fills history. Choosing an item in Super+V writes it to the clipboard, moves it to the top of history, hides the panel, and sends Ctrl+V to the app you were using.
+
+On Wayland that keystroke needs `ydotool` and its user service (`ydotoold`), which talks to `/dev/uinput`. Your user needs access to that device (the `input` group). On X11, `xdotool` is used instead. Cinnamon on Wayland does not offer the virtual-keyboard protocol, so `wtype` cannot deliver the paste.
 
 On Cinnamon, Super shortcuts are registered under **System Settings → Keyboard → Shortcuts → Custom Shortcuts** so Mint Menu can keep Super.
 
@@ -91,19 +96,20 @@ Optional: delete local history/settings (`~/.local/share/clipnpaste/`), a local 
 ## Requirements (build)
 
 ```bash
-sudo apt install curl build-essential libwebkit2gtk-4.1-dev \
-  libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
-  libssl-dev libx11-dev libxfixes-dev patchelf pkg-config xdotool
+sudo apt install curl build-essential libgtk-3-dev libayatana-appindicator3-dev \
+  librsvg2-dev libssl-dev libx11-dev libxfixes-dev patchelf pkg-config \
+  xdotool ydotool
 ```
 
-Rust and Node.js 20+.
+The Rust crate still links the Tauri stack, so a full build also needs `libwebkit2gtk-4.1-dev`. Rust is required. Node is only needed for the old webview branch and the frontend tests.
+
+Runtime on Wayland: GTK 3, `ydotool`, and `wtype` (installed, but Cinnamon does not use it for paste). Runtime on X11: GTK 3 and `xdotool`.
 
 ## Development
 
 ```bash
-cd ClipnPaste
-npm install
-npm run tauri dev
+cd ClipnPaste/src-tauri
+cargo build --release --bin clipnpaste
 ```
 
 Unit tests (Rust + frontend; no display required):
