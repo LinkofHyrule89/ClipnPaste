@@ -1,4 +1,4 @@
-# Unit tests (Rust + vitest). No GUI / deb build.
+# Unit tests (Rust). No GUI / deb build.
 name: test
 
 on:
