@@ -4,34 +4,22 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     #[serde(default = "default_true")]
     pub emoji_tab_enabled: bool,
-    #[serde(default = "default_true")]
-    pub gif_tab_enabled: bool,
-    /// Offline emoji art: "google" | "fluent" | "system"
-    #[serde(default = "default_emoji_style")]
-    pub emoji_style: String,
 }
 
 fn default_true() -> bool {
     true
 }
 
-fn default_emoji_style() -> String {
-    "google".to_string()
-}
-
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             emoji_tab_enabled: true,
-            gif_tab_enabled: true,
-            emoji_style: default_emoji_style(),
         }
     }
 }
@@ -83,21 +71,6 @@ pub fn get_locked(settings: &Arc<Mutex<AppSettings>>) -> AppSettings {
         .lock()
         .map(|current| current.clone())
         .unwrap_or_default()
-}
-
-pub fn apply_settings(
-    app: &AppHandle,
-    settings_store: &Arc<Mutex<AppSettings>>,
-    settings: AppSettings,
-) -> Result<(), String> {
-    save(&settings)?;
-    {
-        let mut current = settings_store.lock().map_err(|e| e.to_string())?;
-        *current = settings.clone();
-    }
-    app.emit("settings-changed", settings)
-        .map_err(|e| e.to_string())?;
-    Ok(())
 }
 
 pub fn open_keyboard_shortcuts() -> Result<(), String> {
@@ -186,8 +159,6 @@ mod tests {
         let path = settings_path_in(dir.path().to_path_buf());
         let settings = load_from(&path);
         assert!(settings.emoji_tab_enabled);
-        assert!(settings.gif_tab_enabled);
-        assert_eq!(settings.emoji_style, "google");
     }
 
     #[test]
@@ -196,14 +167,10 @@ mod tests {
         let path = settings_path_in(dir.path().to_path_buf());
         let original = AppSettings {
             emoji_tab_enabled: false,
-            gif_tab_enabled: true,
-            emoji_style: "fluent".to_string(),
         };
         save_to(&path, &original).unwrap();
         let loaded = load_from(&path);
         assert!(!loaded.emoji_tab_enabled);
-        assert!(loaded.gif_tab_enabled);
-        assert_eq!(loaded.emoji_style, "fluent");
     }
 
     #[test]
@@ -211,24 +178,12 @@ mod tests {
         let partial = r#"{"emojiTabEnabled":false}"#;
         let settings: AppSettings = serde_json::from_str(partial).unwrap();
         assert!(!settings.emoji_tab_enabled);
-        assert!(settings.gif_tab_enabled);
-        assert_eq!(settings.emoji_style, "google");
     }
 
     #[test]
-    fn emoji_style_roundtrip_variants() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = settings_path_in(dir.path().to_path_buf());
-        for style in ["google", "fluent", "system"] {
-            let original = AppSettings {
-                emoji_tab_enabled: true,
-                gif_tab_enabled: false,
-                emoji_style: style.to_string(),
-            };
-            save_to(&path, &original).unwrap();
-            let loaded = load_from(&path);
-            assert_eq!(loaded.emoji_style, style);
-            assert!(!loaded.gif_tab_enabled);
-        }
+    fn ignores_removed_webview_fields() {
+        let partial = r#"{"emojiTabEnabled":true,"gifTabEnabled":false,"emojiStyle":"fluent"}"#;
+        let settings: AppSettings = serde_json::from_str(partial).unwrap();
+        assert!(settings.emoji_tab_enabled);
     }
 }

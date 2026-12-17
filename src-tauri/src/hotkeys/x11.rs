@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager};
 use x11rb::connection::Connection;
 use x11rb::properties::WmClass;
 use x11rb::protocol::xproto::{
@@ -12,11 +11,8 @@ use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 use xkeysym::RawKeysym;
 
-use crate::commands::AppState;
 use crate::focus_target;
 use crate::ipc;
-use crate::settings;
-use crate::windows;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HotkeyAction {
@@ -29,11 +25,6 @@ struct HotkeyBinding {
     action: HotkeyAction,
     keycode: u8,
     mods: ModMask,
-}
-
-pub fn setup(app: &AppHandle) -> Result<(), String> {
-    let app_handle = app.clone();
-    spawn_grabs(move |action| dispatch_action(&app_handle, action))
 }
 
 /// Grab Super+V directly so the first press opens the panel even when the
@@ -247,31 +238,6 @@ fn update_dynamic_grabs(
     }
 
     Ok(())
-}
-
-fn dispatch_action(app: &AppHandle, action: HotkeyAction) {
-    if matches!(action, HotkeyAction::Clipboard | HotkeyAction::Emoji) {
-        focus_target::capture_to_file();
-        let state = app.state::<AppState>();
-        focus_target::load_into_store(&state.focus_target);
-    }
-
-    let app_handle = app.clone();
-    let _ = app.clone().run_on_main_thread(move || match action {
-        HotkeyAction::Clipboard => {
-            let _ = windows::show_clipboard_panel(&app_handle, windows::ClipboardTab::History);
-        }
-        HotkeyAction::Emoji => {
-            let state = app_handle.state::<AppState>();
-            if settings::emoji_enabled(&state.settings) {
-                let _ =
-                    windows::show_clipboard_panel(&app_handle, windows::ClipboardTab::Emoji);
-            }
-        }
-        HotkeyAction::Snip => {
-            let _ = windows::show_snip_toolbar(&app_handle);
-        }
-    });
 }
 
 fn ignored_mods() -> [ModMask; 4] {

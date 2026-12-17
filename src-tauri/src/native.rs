@@ -19,8 +19,6 @@ use crate::db::Database;
 use crate::focus_target::{self, FocusTargetStore, PasteMode};
 use crate::ipc::{self, IpcCommand};
 use crate::settings::{self, AppSettings};
-use crate::snip;
-
 const CSS: &str = r#"
 window.clipnpaste {
   background-color: #1c1c1e;
@@ -142,7 +140,6 @@ struct Ui {
     history: gtk::ListBox,
     history_tab: gtk::Button,
     emoji_tab: gtk::Button,
-    gif_tab: gtk::Button,
     emoji_box: gtk::FlowBox,
     emoji: RefCell<Vec<Emoji>>,
 }
@@ -341,8 +338,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     tabs.set_margin_top(8);
     let history_btn = gtk::Button::with_label("History");
     let emoji_btn = gtk::Button::with_label("Emoji");
-    let gif_btn = gtk::Button::with_label("GIF");
-    for button in [&history_btn, &emoji_btn, &gif_btn] {
+    for button in [&history_btn, &emoji_btn] {
         button.style_context().add_class("clip-tab");
         tabs.pack_start(button, false, false, 0);
     }
@@ -378,13 +374,8 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     emoji_page.pack_start(&emoji_search, false, false, 0);
     emoji_page.pack_start(&emoji_scroll, true, true, 0);
 
-    let gif = gtk::Label::new(Some("GIF search is not in this build yet."));
-    gif.set_margin_top(24);
-    gif.set_line_wrap(true);
-
     stack.add_named(&history_page, "history");
     stack.add_named(&emoji_page, "emoji");
-    stack.add_named(&gif, "gif");
     root.pack_start(&header, false, false, 0);
     root.pack_start(&rule(), false, false, 0);
     root.pack_start(&tabs, false, false, 0);
@@ -401,7 +392,6 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         history: history.clone(),
         history_tab: history_btn.clone(),
         emoji_tab: emoji_btn.clone(),
-        gif_tab: gif_btn.clone(),
         emoji_box: emoji_box.clone(),
         emoji: RefCell::new(Vec::new()),
     });
@@ -413,10 +403,6 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     {
         let ui = ui.clone();
         emoji_btn.connect_clicked(move |_| ui.show_tab("emoji"));
-    }
-    {
-        let ui = ui.clone();
-        gif_btn.connect_clicked(move |_| ui.show_tab("gif"));
     }
     {
         let ui = ui.clone();
@@ -507,13 +493,9 @@ impl Ui {
         if name == "emoji" && !settings::emoji_enabled(&self.settings) {
             return;
         }
-        if name == "gif" && !self.settings.lock().map(|s| s.gif_tab_enabled).unwrap_or(true) {
-            return;
-        }
         for (tab, tab_name) in [
             (&self.history_tab, "history"),
             (&self.emoji_tab, "emoji"),
-            (&self.gif_tab, "gif"),
         ] {
             if tab_name == name {
                 tab.style_context().add_class("current");
@@ -531,18 +513,7 @@ impl Ui {
 
     fn apply_tab_visibility(&self) {
         let emoji = settings::emoji_enabled(&self.settings);
-        let gif = self
-            .settings
-            .lock()
-            .map(|settings| settings.gif_tab_enabled)
-            .unwrap_or(true);
         self.emoji_tab.set_visible(emoji);
-        self.gif_tab.set_visible(gif);
-        if self.stack.visible_child_name().as_deref() == Some("gif") && !gif {
-            self.stack.set_visible_child_name("history");
-            self.history_tab.style_context().add_class("current");
-            self.gif_tab.style_context().remove_class("current");
-        }
         if self.stack.visible_child_name().as_deref() == Some("emoji") && !emoji {
             self.stack.set_visible_child_name("history");
             self.history_tab.style_context().add_class("current");
@@ -689,13 +660,6 @@ impl Ui {
         let current = settings::get_locked(&self.settings);
         let emoji = gtk::CheckButton::with_label("Show emoji tab");
         emoji.set_active(current.emoji_tab_enabled);
-        let gif = gtk::CheckButton::with_label("Show GIF tab");
-        gif.set_active(current.gif_tab_enabled);
-        let style = gtk::ComboBoxText::new();
-        for (id, label) in [("google", "Google"), ("fluent", "Fluent"), ("system", "System")] {
-            style.append(Some(id), label);
-        }
-        style.set_active_id(Some(current.emoji_style.as_str()));
         let shortcuts = gtk::Button::with_label("Keyboard shortcuts…");
         shortcuts.connect_clicked(|_| {
             let _ = settings::open_keyboard_shortcuts();
@@ -705,89 +669,23 @@ impl Ui {
         ));
         about.set_line_wrap(true);
         box_.pack_start(&emoji, false, false, 0);
-        box_.pack_start(&gif, false, false, 0);
-        box_.pack_start(&gtk::Label::new(Some("Emoji style")), false, false, 0);
-        box_.pack_start(&style, false, false, 0);
         box_.pack_start(&shortcuts, false, false, 0);
         box_.pack_start(&about, false, false, 0);
         dialog.add(&box_);
         let settings = self.settings.clone();
         let emoji_btn = emoji.clone();
-        let gif_btn = gif.clone();
-        let style_box = style.clone();
         let settings_open = self.settings_open.clone();
         let emoji_tab = self.emoji_tab.clone();
-        let gif_tab = self.gif_tab.clone();
         dialog.connect_hide(move |_| settings_open.set(false));
         dialog.connect_delete_event(move |_, _| {
             if let Ok(mut guard) = settings.lock() {
                 guard.emoji_tab_enabled = emoji_btn.is_active();
-                guard.gif_tab_enabled = gif_btn.is_active();
-                if let Some(id) = style_box.active_id() {
-                    guard.emoji_style = id.to_string();
-                }
                 let _ = settings::save(&guard);
                 emoji_tab.set_visible(guard.emoji_tab_enabled);
-                gif_tab.set_visible(guard.gif_tab_enabled);
             }
             glib::Propagation::Proceed
         });
         dialog.show_all();
-    }
-
-    fn open_snip(&self) {
-        self.window.hide();
-        let menu = gtk::Window::new(gtk::WindowType::Toplevel);
-        menu.set_title("Snip");
-        menu.set_default_size(280, 160);
-        menu.style_context().add_class("clipnpaste");
-        let box_ = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        box_.set_margin_top(8);
-        box_.set_margin_bottom(8);
-        box_.set_margin_start(8);
-        box_.set_margin_end(8);
-        let screen = gtk::Button::with_label("Fullscreen");
-        let window_btn = gtk::Button::with_label("First window");
-        let region = gtk::Button::with_label("Fullscreen (region editor later)");
-        box_.pack_start(&screen, false, false, 0);
-        box_.pack_start(&window_btn, false, false, 0);
-        box_.pack_start(&region, false, false, 0);
-        menu.add(&box_);
-        {
-            let db = self.db.clone();
-            let menu = menu.clone();
-            screen.connect_clicked(move |_| {
-                menu.hide();
-                if let Ok(shot) = snip::capture_fullscreen() {
-                    store_png(&db, &shot.png_base64);
-                }
-            });
-        }
-        {
-            let db = self.db.clone();
-            let menu = menu.clone();
-            window_btn.connect_clicked(move |_| {
-                menu.hide();
-                if let Ok(windows) = snip::list_windows() {
-                    if let Some(id) = windows.first().map(|w| w.id) {
-                        if let Ok(shot) = snip::capture_window(id) {
-                            store_png(&db, &shot.png_base64);
-                        }
-                    }
-                }
-            });
-        }
-        {
-            let db = self.db.clone();
-            let menu = menu.clone();
-            region.connect_clicked(move |_| {
-                menu.hide();
-                if let Ok(shot) = snip::capture_fullscreen() {
-                    store_png(&db, &shot.png_base64);
-                }
-            });
-        }
-        menu.show_all();
     }
 
     fn load_emoji(&self) {
@@ -1113,24 +1011,10 @@ fn history_row(item: &ClipItemSummary) -> gtk::ListBoxRow {
     row
 }
 
-fn store_png(db: &Arc<Mutex<Database>>, png_base64: &str) {
-    use base64::Engine;
-    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(png_base64.trim()) else {
-        return;
-    };
-    if monitor::write_image_png(&bytes).is_err() {
-        return;
-    }
-    let content = format!("data:image/png;base64,{png_base64}");
-    if let Ok(db) = db.lock() {
-        let _ = db.insert_item(ClipItemType::Image, &content, "Snip");
-    }
-}
-
 fn emoji_index_path() -> Option<PathBuf> {
     let paths = [
         PathBuf::from("/usr/share/clipnpaste/emoji-index.json"),
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../public/assets/emoji-index.json"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/emoji-index.json"),
     ];
     paths.into_iter().find(|path| path.is_file())
 }

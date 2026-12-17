@@ -8,13 +8,8 @@ use image::ImageEncoder;
 use sha2::{Digest, Sha256}; // Digest used in probe_image
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
-
 use super::policy::{choose_capture, hash_bytes, CaptureKind};
 use super::types::ClipItemType;
-
-/// Frontend listens for this and reloads history (payload is unused unit).
-pub const HISTORY_CHANGED: &str = "history-changed";
 
 const THUMB_MAX_EDGE: u32 = 240;
 const POLL_MS: u64 = 400;
@@ -65,11 +60,6 @@ pub fn mark_live_clipboard_as_seen() {
     }
 }
 
-pub fn emit_history_changed(app: &AppHandle) {
-    let _ = app.emit(HISTORY_CHANGED, ());
-    fire_history_hook();
-}
-
 static HISTORY_HOOK: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
 
 /// Native UI listens here. The hook runs on the GTK thread from the poll.
@@ -96,16 +86,6 @@ fn fire_history_hook() {
 pub struct ClipboardMonitor;
 
 impl ClipboardMonitor {
-    pub fn start(app: AppHandle, db: Arc<Mutex<Database>>) -> Self {
-        let app_hook = app.clone();
-        set_history_hook(move || {
-            let _ = app_hook.emit(HISTORY_CHANGED, ());
-        });
-        spawn_poller(db);
-        Self
-    }
-
-    /// Same poll as [`Self::start`], without a Tauri handle.
     pub fn start_local(db: Arc<Mutex<Database>>) -> Self {
         spawn_poller(db);
         Self

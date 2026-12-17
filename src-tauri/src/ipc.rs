@@ -5,13 +5,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Manager};
-
-use crate::commands::AppState;
-use crate::focus_target;
-use crate::settings;
-use crate::windows::{self, ClipboardTab};
-
 pub static CHORD_USED: AtomicBool = AtomicBool::new(false);
 static LAST_CHORD_MS: AtomicU64 = AtomicU64::new(0);
 
@@ -42,55 +35,7 @@ pub fn socket_path() -> std::path::PathBuf {
         .join("ipc.sock")
 }
 
-pub fn start(app: AppHandle) -> Result<(), String> {
-    let socket_path = socket_path();
-    if let Some(parent) = socket_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-        }
-    }
-    let _ = fs::remove_file(&socket_path);
-
-    let app = Arc::new(app);
-    std::thread::Builder::new()
-        .name("clipnpaste-ipc".into())
-        .spawn(move || {
-            let listener = match UnixListener::bind(&socket_path) {
-                Ok(listener) => listener,
-                Err(err) => {
-                    eprintln!("ClipnPaste IPC bind failed: {err}");
-                    return;
-                }
-            };
-
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Err(err) =
-                    fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))
-                {
-                    eprintln!("ClipnPaste IPC chmod failed: {err}");
-                }
-            }
-
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
-                let mut buf = [0u8; 32];
-                let Ok(n) = stream.read(&mut buf) else { continue };
-                let cmd = String::from_utf8_lossy(&buf[..n]).trim().to_string();
-                mark_chord_used();
-                dispatch(&app, &cmd);
-            }
-        })
-        .map_err(|e| e.to_string())?;
-
-    Ok(())
-}
-
-/// Same socket as [`start`], but the handler runs on the GTK main context.
+/// Bind the local socket. The handler runs on the GTK main context.
 pub fn start_with<F>(handler: F) -> Result<(), String>
 where
     F: Fn(IpcCommand) + Send + Sync + 'static,
@@ -152,36 +97,6 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
-}
-
-fn dispatch(app: &AppHandle, cmd: &str) {
-    let Some(cmd) = parse_ipc_command(cmd) else {
-        return;
-    };
-
-    if matches!(cmd, IpcCommand::Emoji | IpcCommand::Clipboard) {
-        let state = app.state::<AppState>();
-        focus_target::load_into_store(&state.focus_target);
-    }
-
-    let app_handle = app.clone();
-    let _ = app.clone().run_on_main_thread(move || match cmd {
-        IpcCommand::Clipboard => {
-            let _ = windows::show_clipboard_panel(&app_handle, ClipboardTab::History);
-        }
-        IpcCommand::Emoji => {
-            let state = app_handle.state::<AppState>();
-            if settings::emoji_enabled(&state.settings) {
-                let _ = windows::show_clipboard_panel(&app_handle, ClipboardTab::Emoji);
-            }
-        }
-        IpcCommand::Snip => {
-            let _ = windows::show_snip_toolbar(&app_handle);
-        }
-        IpcCommand::Settings => {
-            let _ = windows::show_settings_window(&app_handle);
-        }
-    });
 }
 
 #[cfg(test)]

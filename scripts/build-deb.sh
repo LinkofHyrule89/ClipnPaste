@@ -4,9 +4,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 "$ROOT/scripts/build-env.sh" bash -c "
-  cd '$ROOT'
-  npm install
-  npm run tauri build
+  cd '$ROOT/src-tauri'
+  cargo deb --bin clipnpaste
 "
 
 DEB_DIR="$ROOT/src-tauri/target/release/bundle/deb"

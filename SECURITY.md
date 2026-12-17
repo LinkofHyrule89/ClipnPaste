@@ -28,7 +28,7 @@ Treat history and screenshots as **sensitive** (passwords, secrets, personal ima
 
 ## IPC
 
-`clipnpaste-cli` and desktop shortcuts talk to a **Unix domain socket** under the data directory. Commands are allowlisted: `clipboard`, `emoji`, `snip`, `settings`. There is no authentication beyond filesystem permissions (owner-only socket).
+`clipnpaste-cli` and desktop shortcuts talk to a **Unix domain socket** under the data directory. Commands are allowlisted: `clipboard`, `emoji`, `snip`, `settings`. `snip` opens Mint's screenshot tool. There is no authentication beyond filesystem permissions (owner-only socket).
 
 ## Snip save paths
 
