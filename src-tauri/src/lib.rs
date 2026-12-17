@@ -1,4 +1,5 @@
 mod clipboard;
+mod native;
 mod commands;
 mod db;
 pub mod focus_target;
@@ -19,6 +20,10 @@ use tauri::{
     AppHandle, Manager,
 };
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run_native() {
+    native::run();
+}
+
 pub fn run() {
     #[cfg(not(target_os = "linux"))]
     let builder = tauri::Builder::default()

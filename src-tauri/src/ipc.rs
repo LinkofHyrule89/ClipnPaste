@@ -90,6 +90,53 @@ pub fn start(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Same socket as [`start`], but the handler runs on the GTK main context.
+pub fn start_with<F>(handler: F) -> Result<(), String>
+where
+    F: Fn(IpcCommand) + Send + Sync + 'static,
+{
+    let socket_path = socket_path();
+    if let Some(parent) = socket_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        }
+    }
+    let _ = fs::remove_file(&socket_path);
+    let handler = Arc::new(handler);
+    std::thread::Builder::new()
+        .name("clipnpaste-ipc".into())
+        .spawn(move || {
+            let listener = match UnixListener::bind(&socket_path) {
+                Ok(listener) => listener,
+                Err(err) => {
+                    eprintln!("ClipnPaste IPC bind failed: {err}");
+                    return;
+                }
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600));
+            }
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 32];
+                let Ok(n) = stream.read(&mut buf) else { continue };
+                let Some(cmd) = parse_ipc_command(&String::from_utf8_lossy(&buf[..n])) else {
+                    continue;
+                };
+                mark_chord_used();
+                let handler = handler.clone();
+                gtk::glib::MainContext::default().invoke(move || handler(cmd));
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub fn mark_chord_used() {
     CHORD_USED.store(true, Ordering::SeqCst);
     LAST_CHORD_MS.store(now_ms(), Ordering::SeqCst);

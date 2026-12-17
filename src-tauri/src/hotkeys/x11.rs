@@ -19,7 +19,7 @@ use crate::settings;
 use crate::windows;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum HotkeyAction {
+pub enum HotkeyAction {
     Clipboard,
     Emoji,
     Snip,
@@ -33,10 +33,16 @@ struct HotkeyBinding {
 
 pub fn setup(app: &AppHandle) -> Result<(), String> {
     let app_handle = app.clone();
+    spawn_grabs(move |action| dispatch_action(&app_handle, action))
+}
+
+/// Grab Super+V directly so the first press opens the panel even when the
+/// Cinnamon menu also reacts to the Super key.
+pub fn spawn_grabs(on_action: impl Fn(HotkeyAction) + Send + 'static) -> Result<(), String> {
     std::thread::Builder::new()
         .name("clipnpaste-hotkeys".into())
         .spawn(move || {
-            if let Err(err) = run_hotkey_loop(app_handle) {
+            if let Err(err) = run_hotkey_loop(on_action) {
                 eprintln!("ClipnPaste hotkey thread exited: {err}");
             }
         })
@@ -61,7 +67,7 @@ fn chord_mod_mask() -> KeyButMask {
     KeyButMask::CONTROL | KeyButMask::SHIFT | KeyButMask::MOD4 | KeyButMask::MOD1
 }
 
-fn run_hotkey_loop(app: AppHandle) -> Result<(), String> {
+fn run_hotkey_loop(on_action: impl Fn(HotkeyAction)) -> Result<(), String> {
     let (conn, screen) = RustConnection::connect(None)
         .map_err(|e| format!("failed to connect to X11 display: {e}"))?;
 
@@ -111,7 +117,13 @@ fn run_hotkey_loop(app: AppHandle) -> Result<(), String> {
                     for binding in entries {
                         if event_mods == binding.mods {
                             ipc::mark_chord_used();
-                            dispatch_action(&app, binding.action);
+                            if matches!(
+                                binding.action,
+                                HotkeyAction::Clipboard | HotkeyAction::Emoji
+                            ) {
+                                focus_target::capture_to_file();
+                            }
+                            on_action(binding.action);
                             break;
                         }
                     }

@@ -494,14 +494,17 @@ dependencies = [
 
 [[package]]
 name = "clipnpaste"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "arboard",
  "base64 0.22.1",
  "chrono",
  "dirs",
+ "gdk-pixbuf",
  "gtk",
  "image",
+ "libappindicator",
+ "libloading",
  "rusqlite",
  "serde",
  "serde_json",

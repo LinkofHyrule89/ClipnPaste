@@ -1,7 +1,8 @@
 use crate::db::Database;
 use arboard::{Clipboard, ImageData};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use gtk::glib::{self, ControlFlow};
+use gdk_pixbuf::prelude::*;
+use gtk::glib;
 use image::imageops::FilterType;
 use image::ImageEncoder;
 use sha2::{Digest, Sha256}; // Digest used in probe_image
@@ -66,22 +67,67 @@ pub fn mark_live_clipboard_as_seen() {
 
 pub fn emit_history_changed(app: &AppHandle) {
     let _ = app.emit(HISTORY_CHANGED, ());
+    fire_history_hook();
+}
+
+static HISTORY_HOOK: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+
+/// Native UI listens here. The hook runs on the GTK thread from the poll.
+pub fn set_history_hook(hook: impl Fn() + Send + Sync + 'static) {
+    *HISTORY_HOOK.lock().expect("history hook") = Some(Arc::new(hook));
+}
+
+static HISTORY_TX: Mutex<Option<glib::Sender<()>>> = Mutex::new(None);
+
+pub fn set_history_sender(tx: glib::Sender<()>) {
+    *HISTORY_TX.lock().expect("history sender") = Some(tx);
+}
+
+fn fire_history_hook() {
+    let hook = HISTORY_HOOK.lock().expect("history hook").clone();
+    if let Some(hook) = hook {
+        hook();
+    }
+    if let Some(tx) = HISTORY_TX.lock().expect("history sender").as_ref() {
+        let _ = tx.send(());
+    }
 }
 
 pub struct ClipboardMonitor;
 
 impl ClipboardMonitor {
     pub fn start(app: AppHandle, db: Arc<Mutex<Database>>) -> Self {
-        glib::timeout_add_local(Duration::from_millis(POLL_MS), move || {
-            poll_once(&app, &db);
-            ControlFlow::Continue
+        let app_hook = app.clone();
+        set_history_hook(move || {
+            let _ = app_hook.emit(HISTORY_CHANGED, ());
         });
+        spawn_poller(db);
+        Self
+    }
 
+    /// Same poll as [`Self::start`], without a Tauri handle.
+    pub fn start_local(db: Arc<Mutex<Database>>) -> Self {
+        spawn_poller(db);
         Self
     }
 }
 
-fn poll_once(app: &AppHandle, db: &Arc<Mutex<Database>>) {
+/// Clipboard reads must not run on the GTK thread. A Wayland selection owner
+/// answers requests on that thread, so a read there spins forever and the
+/// shortcut can no longer open the panel.
+fn spawn_poller(db: Arc<Mutex<Database>>) {
+    std::thread::Builder::new()
+        .name("clipnpaste-clip".into())
+        .spawn(move || {
+            loop {
+                poll_once(&db);
+                std::thread::sleep(Duration::from_millis(POLL_MS));
+            }
+        })
+        .ok();
+}
+
+fn poll_once(db: &Arc<Mutex<Database>>) {
     let Ok(mut clipboard) = Clipboard::new() else {
         return;
     };
@@ -133,7 +179,7 @@ fn poll_once(app: &AppHandle, db: &Arc<Mutex<Database>>) {
                         guard.text = th;
                     }
                 }
-                emit_history_changed(app);
+                fire_history_hook();
             }
         }
         CaptureKind::Text => {
@@ -157,7 +203,7 @@ fn poll_once(app: &AppHandle, db: &Arc<Mutex<Database>>) {
                         guard.image = ih;
                     }
                 }
-                emit_history_changed(app);
+                fire_history_hook();
             }
         }
     }
@@ -253,9 +299,37 @@ fn make_thumbnail_data_url(img: &image::RgbaImage) -> Option<String> {
     Some(format!("data:image/png;base64,{b64}"))
 }
 
+fn offer_gtk_text(text: &str) -> bool {
+    if !gtk::is_initialized() || !glib::MainContext::default().is_owner() {
+        return false;
+    }
+    let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+    clipboard.set_text(text);
+    true
+}
+
+fn offer_gtk_png(png_bytes: &[u8]) -> bool {
+    if !gtk::is_initialized() || !glib::MainContext::default().is_owner() {
+        return false;
+    }
+    let loader = gdk_pixbuf::PixbufLoader::new();
+    if loader.write(png_bytes).is_err() || loader.close().is_err() {
+        return false;
+    }
+    let Some(pixbuf) = loader.pixbuf() else {
+        return false;
+    };
+    let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+    clipboard.set_image(&pixbuf);
+    true
+}
+
 pub fn write_text(text: &str) -> Result<(), String> {
-    let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-    clipboard.set_text(text).map_err(|e| e.to_string())?;
+    if !offer_gtk_text(text) {
+        // arboard's X11 write waits on the clipboard and stalls the GTK loop.
+        let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
+        clipboard.set_text(text).map_err(|e| e.to_string())?;
+    }
     let th = hash_bytes(text.as_bytes());
     if let Ok(mut guard) = seen().lock() {
         guard.text = th;
@@ -277,15 +351,17 @@ pub fn write_image_png(png_bytes: &[u8]) -> Result<(), String> {
     hasher.update(&raw);
     let hash = format!("{:x}", hasher.finalize());
 
-    let image_data = ImageData {
-        width: width as usize,
-        height: height as usize,
-        bytes: std::borrow::Cow::from(raw),
-    };
-    let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-    clipboard
-        .set_image(image_data)
-        .map_err(|e| e.to_string())?;
+    if !offer_gtk_png(png_bytes) {
+        let image_data = ImageData {
+            width: width as usize,
+            height: height as usize,
+            bytes: std::borrow::Cow::from(raw),
+        };
+        let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
+        clipboard
+            .set_image(image_data)
+            .map_err(|e| e.to_string())?;
+    }
     if let Ok(mut guard) = seen().lock() {
         guard.image = hash;
         guard.text.clear();

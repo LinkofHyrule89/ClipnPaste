@@ -18,6 +18,16 @@ use xkeysym::RawKeysym;
 
 pub type FocusTargetStore = Arc<Mutex<Option<u32>>>;
 
+/// Stored instead of an X11 window id when the focused client is a Wayland
+/// surface. Paste then goes through `wtype` rather than `xdotool`.
+const WAYLAND_TARGET: u32 = u32::MAX;
+
+pub fn session_is_wayland() -> bool {
+    std::env::var("XDG_SESSION_TYPE")
+        .map(|value| value.eq_ignore_ascii_case("wayland"))
+        .unwrap_or(false)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum PasteMode {
     TypeText,
@@ -41,6 +51,10 @@ pub fn focus_target_file() -> PathBuf {
 pub fn capture_to_file() {
     #[cfg(target_os = "linux")]
     {
+        if session_is_wayland() {
+            write_focus_target(WAYLAND_TARGET);
+            return;
+        }
         let Some(id) = get_active_window_id().ok().filter(|id| is_pasteable_window(*id)) else {
             return;
         };
@@ -94,15 +108,19 @@ pub fn paste_after_hide(store: &FocusTargetStore, mode: PasteMode, text: Option<
     std::thread::Builder::new()
         .name("clipnpaste-paste".into())
         .spawn(move || {
-            std::thread::sleep(Duration::from_millis(220));
-            let result = match mode {
-                PasteMode::TypeText => {
-                    let Some(content) = owned_text.as_deref() else {
-                        return;
-                    };
-                    send_type_to_window(window_id, content)
+            std::thread::sleep(Duration::from_millis(350));
+            let result = if window_id == WAYLAND_TARGET {
+                paste_via_wtype(mode, owned_text.as_deref())
+            } else {
+                match mode {
+                    PasteMode::TypeText => {
+                        let Some(content) = owned_text.as_deref() else {
+                            return;
+                        };
+                        send_type_to_window(window_id, content)
+                    }
+                    PasteMode::ClipboardPaste => send_clipboard_paste_to_window(window_id),
                 }
-                PasteMode::ClipboardPaste => send_clipboard_paste_to_window(window_id),
             };
             if let Err(err) = result {
                 eprintln!("ClipnPaste paste failed for window {window_id}: {err}");
@@ -173,6 +191,9 @@ fn window_class(window_id: u32) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 fn is_pasteable_window(window_id: u32) -> bool {
+    if window_id == WAYLAND_TARGET {
+        return true;
+    }
     let Some(class) = window_class(window_id) else {
         return true;
     };
@@ -225,6 +246,69 @@ fn send_clipboard_paste_via_xdotool(window_id: u32) -> Result<(), String> {
 fn focus_window(window_id: u32) -> Result<(), String> {
     xdotool_status(&["windowactivate", "--sync", &window_id.to_string()])?;
     std::thread::sleep(Duration::from_millis(80));
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn write_focus_target(id: u32) {
+    let path = focus_target_file();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, id.to_string());
+}
+
+fn paste_via_wtype(mode: PasteMode, text: Option<&str>) -> Result<(), String> {
+    match mode {
+        PasteMode::ClipboardPaste => send_ctrl_v(),
+        PasteMode::TypeText => {
+            let Some(text) = text else {
+                return Err("no text to type".into());
+            };
+            if command_exists("wtype") {
+                let typed = if text.starts_with('-') {
+                    wtype_status(&["--", text])
+                } else {
+                    wtype_status(&[text])
+                };
+                if typed.is_ok() {
+                    return Ok(());
+                }
+            }
+            Err("typing text needs wtype, which this compositor rejected".into())
+        }
+    }
+}
+
+/// Cinnamon Wayland does not advertise the virtual-keyboard protocol, so
+/// `wtype` cannot deliver Ctrl+V. `ydotool` injects the keys through uinput.
+fn send_ctrl_v() -> Result<(), String> {
+    if command_exists("ydotool") {
+        let _ = Command::new("systemctl")
+            .args(["--user", "start", "ydotool.service"])
+            .status();
+        let status = Command::new("ydotool")
+            .args(["key", "29:1", "47:1", "47:0", "29:0"])
+            .status()
+            .map_err(|e| format!("ydotool unavailable: {e}"))?;
+        if status.success() {
+            return Ok(());
+        }
+    }
+    if command_exists("wtype") && wtype_status(&["-M", "ctrl", "-k", "v", "-m", "ctrl"]).is_ok() {
+        return Ok(());
+    }
+    Err("could not send Ctrl+V (ydotool and wtype failed)".into())
+}
+
+fn wtype_status(args: &[&str]) -> Result<(), String> {
+    let status = Command::new("wtype")
+        .args(args)
+        .status()
+        .map_err(|e| format!("wtype unavailable: {e}"))?;
+    if !status.success() {
+        return Err("wtype failed to send keys".into());
+    }
     Ok(())
 }
 
@@ -285,7 +369,6 @@ fn send_clipboard_paste_via_x11(window_id: u32) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
 fn command_exists(command: &str) -> bool {
     Command::new("which")
         .arg(command)
