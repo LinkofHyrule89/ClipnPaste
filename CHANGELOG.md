@@ -8,7 +8,9 @@ All notable changes to ClipnPaste are documented in this file.
 
 - The panel is a native GTK window. Super+V still opens clipboard history, and clicking an item pastes it into the focused app.
 - On Cinnamon Wayland, paste uses `ydotool` because the compositor does not accept `wtype`. Screenshots use Mint's screenshot tool.
-- The window stays off the taskbar, hides when you click away, and has a tray menu. The Emoji tab follows the settings toggle. GIF search is not part of this app.
+- The window stays off the taskbar, hides when you click away, and has a tray menu. Settings open inside the panel. The panel remembers its size and position. Emoji can use Google, Fluent, or system art.
+- The `.deb` package name stays `clipn-paste`. It no longer depends on WebKit. It installs `clipnpaste` and `clipnpaste-cli`.
+- GIF search is not part of this app.
 
 The previous webview build, including GIF and the snipping editor, remains on the `webview` branch.
 

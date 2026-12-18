@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 "$ROOT/scripts/build-env.sh" bash -c "
   cd '$ROOT/src-tauri'
-  cargo deb --bin clipnpaste
+  cargo deb -o target/release/bundle/deb -- --bin clipnpaste --bin clipnpaste-cli
 "
 
 DEB_DIR="$ROOT/src-tauri/target/release/bundle/deb"
