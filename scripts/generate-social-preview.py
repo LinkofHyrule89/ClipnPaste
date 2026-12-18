@@ -10,7 +10,12 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "docs" / "social-preview.png"
 SHOTS = ROOT / "docs" / "screenshots"
-ICON = ROOT / "src-tauri" / "icons" / "128x128.png"
+# Tray and window icon is the theme "edit-paste" clipboard, not the old logo.
+ICON_CANDIDATES = [
+    ROOT / "docs" / "edit-paste.png",
+    Path("/usr/share/icons/Mint-Y/legacy/48/edit-paste.png"),
+    ROOT / "src-tauri" / "icons" / "128x128.png",
+]
 
 W, H = 1280, 640
 BG = (18, 18, 20)
@@ -65,8 +70,9 @@ def main() -> None:
 
     # Icon
     icon_x, icon_y = 48, 48
-    if ICON.is_file():
-        icon = Image.open(ICON).convert("RGBA").resize((72, 72), Image.Resampling.LANCZOS)
+    icon_path = next((path for path in ICON_CANDIDATES if path.is_file()), None)
+    if icon_path is not None:
+        icon = Image.open(icon_path).convert("RGBA").resize((72, 72), Image.Resampling.LANCZOS)
         base.paste(icon, (icon_x, icon_y), icon)
         text_x = icon_x + 88
     else:
