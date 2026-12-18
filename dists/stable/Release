@@ -1,0 +1,14 @@
+Origin: ClipnPaste
+Label: ClipnPaste
+Suite: stable
+Codename: stable
+Architectures: amd64
+Components: main
+Description: ClipnPaste unofficial apt repository (GitHub Pages)
+Date: Fri, 18 Dec 2026 06:40:48 +0000
+MD5Sum:
+ 0e2a386cf5b07bdcd501b293e6854452     6842 main/binary-amd64/Packages
+ 9ec0472e47b0c9318475ec9ef097b6f3     1746 main/binary-amd64/Packages.gz
+SHA256:
+ 66093a743fb90493e107057706ebdd9ecd8003a1126fe17276ac6809cf45f509     6842 main/binary-amd64/Packages
+ ca3fab89b61233acb27c77d0f0f77f5400e9cf9b1bffc09b9fb998d14340741d     1746 main/binary-amd64/Packages.gz
