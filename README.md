@@ -2,7 +2,7 @@
 
 **Windows 11-style clipboard history** for Linux Mint Cinnamon, as a native GTK app. It runs on Wayland and on X11.
 
-**Current version: 0.2.12** · [Changelog](CHANGELOG.md)
+**Current version: 0.2.13** · [Changelog](CHANGELOG.md)
 
 The panel is drawn with GTK 3. There is no webview. The previous webview app is on the [`webview`](https://github.com/LinkofHyrule89/ClipnPaste/tree/webview) branch.
 

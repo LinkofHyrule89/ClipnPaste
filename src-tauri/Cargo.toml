@@ -1,6 +1,6 @@
 [package]
 name = "clipnpaste"
-version = "0.2.12"
+version = "0.2.13"
 description = "Windows 11-style clipboard history for Linux"
 authors = ["Matt"]
 edition = "2021"
@@ -35,6 +35,7 @@ libappindicator = "0.9"
 libloading = "0.7"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
+wl-clipboard-rs = "0.9"
 x11rb = { version = "0.13", features = ["allow-unsafe-code"] }
 xkeysym = "0.2.1"
 

@@ -986,10 +986,47 @@ fn make_history_row(
             let label = gtk::Label::new(Some(&item.preview));
             label.set_xalign(0.0);
             label.set_yalign(0.0);
+            label.set_hexpand(true);
             label.set_line_wrap(true);
-            label.set_max_width_chars(36);
+            label.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+            // Cap the width request so a long line cannot grow the panel.
+            label.set_width_chars(18);
+            label.set_max_width_chars(18);
             label.style_context().add_class("clip-text");
-            box_.pack_start(&label, true, true, 0);
+            let expandable = item.preview.ends_with('…');
+            if expandable {
+                label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                label.set_lines(4);
+                label.set_tooltip_text(Some("Click to expand"));
+            }
+            let expanded = Rc::new(Cell::new(false));
+            let click = gtk::EventBox::new();
+            click.set_visible_window(false);
+            click.add(&label);
+            {
+                let db = db.clone();
+                let id = item.id.clone();
+                let expanded = expanded.clone();
+                let label = label.clone();
+                click.connect_button_press_event(move |_, event| {
+                    if event.button() != 1 || !expandable || expanded.get() {
+                        return glib::Propagation::Proceed;
+                    }
+                    let full = db.lock().ok().and_then(|guard| {
+                        guard.get_item(&id).ok().flatten().map(|item| item.content)
+                    });
+                    let Some(full) = full else {
+                        return glib::Propagation::Proceed;
+                    };
+                    expanded.set(true);
+                    label.set_lines(-1);
+                    label.set_ellipsize(gtk::pango::EllipsizeMode::None);
+                    label.set_text(&full);
+                    label.set_tooltip_text(None);
+                    glib::Propagation::Stop
+                });
+            }
+            box_.pack_start(&click, true, true, 0);
         }
         let edit = icon_button("document-edit-symbolic", "Edit");
         if item.item_type != ClipItemType::Text {

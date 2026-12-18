@@ -44,15 +44,19 @@ pub fn mark_live_clipboard_as_seen() {
             let mut text_hash = String::new();
             let mut image_hash = String::new();
 
+            let text = clipboard.get_text().ok().filter(|t| !t.is_empty());
             if let Ok(image) = clipboard.get_image() {
                 if let Some(probe) = probe_image(image) {
                     image_hash = probe.hash;
                 }
             }
-            if let Ok(text) = clipboard.get_text() {
-                if !text.is_empty() {
-                    text_hash = hash_bytes(text.as_bytes());
+            if image_hash.is_empty() {
+                if let Some((probe, _)) = webp_probe(text.as_deref()) {
+                    image_hash = probe.hash;
                 }
+            }
+            if let Some(text) = text.as_deref() {
+                text_hash = hash_bytes(text.as_bytes());
             }
 
             if let Ok(mut guard) = seen().lock() {
@@ -121,8 +125,21 @@ fn poll_once(db: &Arc<Mutex<Database>>) {
 
     // Snapshot both formats. On X11, an old image target often remains after
     // a new text copy — we must not ignore text when only the image hash matches.
-    let image = clipboard.get_image().ok().and_then(probe_image);
-    let text = clipboard.get_text().ok().filter(|t| !t.is_empty());
+    let mut image = clipboard.get_image().ok().and_then(probe_image);
+    let mut text = clipboard.get_text().ok().filter(|t| !t.is_empty());
+    // Browsers and file managers offer image/webp (or a .webp path) without image/png.
+    // arboard only reads PNG, so that copy would otherwise land in history as text.
+    // Only look for WebP when the clipboard text changes. A poll every few
+    // hundred milliseconds must not spawn wl-paste; that flashes a taskbar icon.
+    if image.is_none() && webp_text_unseen(text.as_deref()) {
+        if let Some((probe, from_mime)) = webp_probe(text.as_deref()) {
+            image = Some(probe);
+            // A real image/webp offer is the copy. Accompanying text is a caption or URL.
+            if from_mime {
+                text = None;
+            }
+        }
+    }
 
     let text_hash = text.as_ref().map(|t| hash_bytes(t.as_bytes()));
     let image_hash = image.as_ref().map(|p| p.hash.clone());
@@ -201,6 +218,110 @@ struct ImageProbe {
     height: u32,
     raw: Vec<u8>,
     hash: String,
+}
+
+/// WebP offered as `image/webp`, or a copied `.webp` file path / URI.
+/// Second value is true when the clipboard offered `image/webp` itself.
+fn webp_probe(text: Option<&str>) -> Option<(ImageProbe, bool)> {
+    if let Some(bytes) = clipboard_mime("image/webp") {
+        if let Some(probe) = probe_webp_bytes(&bytes) {
+            return Some((probe, true));
+        }
+    }
+    let path = webp_path_from_text(text?)?;
+    let bytes = std::fs::read(path).ok()?;
+    probe_webp_bytes(&bytes).map(|probe| (probe, false))
+}
+
+fn probe_webp_bytes(bytes: &[u8]) -> Option<ImageProbe> {
+    if !is_webp(bytes) {
+        return None;
+    }
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let width = img.width();
+    let height = img.height();
+    probe_image(ImageData {
+        width: width as usize,
+        height: height as usize,
+        bytes: std::borrow::Cow::Owned(img.into_raw()),
+    })
+}
+
+fn is_webp(bytes: &[u8]) -> bool {
+    bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
+}
+
+fn webp_path_from_text(text: &str) -> Option<std::path::PathBuf> {
+    let line = text.lines().next()?.trim().trim_end_matches('\r');
+    if line.is_empty() || text.lines().nth(1).is_some() {
+        return None;
+    }
+    let decoded = if let Some(rest) = line.strip_prefix("file://") {
+        percent_decode_str(rest)
+    } else {
+        line.to_string()
+    };
+    if !decoded.to_ascii_lowercase().ends_with(".webp") {
+        return None;
+    }
+    Some(std::path::PathBuf::from(decoded))
+}
+
+fn percent_decode_str(input: &str) -> String {
+    if !input.contains('%') {
+        return input.to_string();
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(byte) = u8::from_str_radix(
+                std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""),
+                16,
+            ) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+fn webp_text_unseen(text: Option<&str>) -> bool {
+    let key = text.unwrap_or("");
+    let mut last = LAST_WEBP_TEXT.lock().expect("webp text");
+    if last.as_deref() == Some(key) {
+        return false;
+    }
+    *last = Some(key.to_string());
+    true
+}
+
+static LAST_WEBP_TEXT: Mutex<Option<String>> = Mutex::new(None);
+
+fn clipboard_mime(mime: &str) -> Option<Vec<u8>> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() || mime != "image/webp" {
+        return None;
+    }
+    use std::io::Read;
+    use wl_clipboard_rs::paste::{get_contents, ClipboardType, MimeType, Seat};
+    let (mut pipe, _) = get_contents(
+        ClipboardType::Regular,
+        Seat::Unspecified,
+        MimeType::Specific(mime),
+    )
+    .ok()?;
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes).ok()?;
+    if bytes.is_empty() {
+        None
+    } else {
+        Some(bytes)
+    }
 }
 
 fn probe_image(image: ImageData) -> Option<ImageProbe> {
@@ -415,6 +536,27 @@ mod tests {
     #[test]
     fn preview_text_short_unchanged() {
         assert_eq!(preview_text("hi"), "hi");
+    }
+
+    #[test]
+    fn webp_bytes_decode_as_image_probe() {
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]));
+        let mut bytes = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::WebP)
+            .unwrap();
+        assert!(is_webp(&bytes));
+        let probe = probe_webp_bytes(&bytes).expect("webp probe");
+        assert_eq!(probe.width, 2);
+        assert_eq!(probe.height, 2);
+        assert!(probe_webp_bytes(b"not a webp").is_none());
+    }
+
+    #[test]
+    fn webp_path_accepts_file_uri_only() {
+        let path = webp_path_from_text("file:///home/matt/Pictures/shot.webp").unwrap();
+        assert_eq!(path, std::path::PathBuf::from("/home/matt/Pictures/shot.webp"));
+        assert!(webp_path_from_text("/tmp/notes.txt").is_none());
+        assert!(webp_path_from_text("a.webp\nb.webp").is_none());
     }
 
     #[test]

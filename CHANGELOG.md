@@ -2,6 +2,13 @@
 
 All notable changes to ClipnPaste are documented in this file.
 
+## [0.2.13] - 2026-12-17
+
+### Changed
+
+- Clipboard text wraps inside the panel. The panel width stays put. A shortened item ends with …; click that text to show the rest.
+- WebP copies are stored as images and shown as thumbnails. The check does not launch `wl-paste`.
+
 ## [0.2.12] - 2026-12-17
 
 ### Changed
